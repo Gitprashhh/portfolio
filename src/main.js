@@ -6,7 +6,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import * as O from './objects.js';
 import { PROJECTS } from './data.js';
 
-const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.55)';
+const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
 const MONO = '"Cascadia Mono", Consolas, "Courier New", monospace';
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // phones / touch devices get a portrait layout and lighter effects
@@ -67,10 +67,10 @@ const composeMat = new THREE.ShaderMaterial({
 });
 const crtMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
-  uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
+  uniforms: { tDiffuse: { value: null }, tUI: { value: uiTex }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse; uniform vec2 res, dev; uniform float time, chroma, power, pix; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tUI; uniform vec2 res, dev; uniform float time, chroma, power, pix; varying vec2 vUv;
     float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
     float rbox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
     vec3 tap(vec2 uv, vec2 off){ return vec3(texture2D(tDiffuse,uv+off).r, texture2D(tDiffuse,uv).g, texture2D(tDiffuse,uv-off).b); }
@@ -84,7 +84,11 @@ const crtMat = new THREE.ShaderMaterial({
       vec2 cc=uv-.5;
       float edge=rbox(cc*res, .5*res-vec2(4.), min(res.x,res.y)*.035);
       float mask=1.-smoothstep(-1.5,1.5,edge);
-      vec2 off=cc*chroma*(1.+length(cc)*2.)/res.x*2.;
+      // text mask: where the 2D layer has text (grown by one interface pixel), the tube effects back off
+      vec2 tp=vec2(pix)/res;
+      float tx=max(max(texture2D(tUI,uv).a,texture2D(tUI,uv+vec2(tp.x,0.)).a),max(texture2D(tUI,uv-vec2(0.,tp.y)).a,texture2D(tUI,uv+vec2(0.,tp.y)).a));
+      tx=smoothstep(.1,.5,tx);
+      vec2 off=cc*chroma*(1.+length(cc)*2.)/res.x*2.*(1.-tx*.85);
       vec3 c=tap(uv,off);
       // glow only AROUND bright things; the letters themselves stay razor sharp
       vec3 b1=vec3(0.), b2=vec3(0.);
@@ -96,16 +100,16 @@ const crtMat = new THREE.ShaderMaterial({
       float period=max(pix,2.);
       float row=mod(gl_FragCoord.y,period);
       float gap=step(period-max(1.,floor(period*.4)),row);
-      c*=mix(1.12,mix(.42,.7,lum),gap);
+      c*=mix(mix(1.12,1.04,tx),mix(mix(.42,.7,lum),.9,tx),gap);
       // RGB phosphor stripes
       float px=mod(gl_FragCoord.x,3.);
       vec3 grille=px<1.?vec3(1.,.78,.78):px<2.?vec3(.78,1.,.78):vec3(.78,.78,1.);
-      c*=grille*1.12;
+      c*=mix(grille*1.12,vec3(1.04),tx*.75);
       // rolling refresh bar and mains flicker
       c*=1.+.04*smoothstep(.08,0.,abs(fract(uv.y*.5-time*.12)-.5))+.01*sin(time*120.);
       c+=tear*.06;
       // glass: vignette, inner bezel shadow, soft reflection top-left
-      c*=1.-dot(cc,cc)*.75;
+      c*=1.-dot(cc,cc)*.75*(1.-tx*.7);
       c*=smoothstep(-34.,-6.,edge)*.35+.65;
       c+=vec3(.55,.75,.9)*.04*smoothstep(.55,0.,length(cc-vec2(-.28,.3)))*smoothstep(.0,.3,length(cc-vec2(-.24,.27)));
       c+=(hash(floor(gl_FragCoord.xy/pix)+fract(time)*91.)-.5)*.03;
@@ -153,7 +157,8 @@ document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.ti
 let regions = [];
 const SERIF = 'Georgia, "Times New Roman", serif';
 function font(px, kind = 'mono', weight = 700) {
-  const z = Math.max(Math.round(px * S), kind === 'mono' ? 10 : 12);
+  const boost = kind === 'mono' && px <= 18 ? 1.22 : 1;
+  const z = Math.max(Math.round(px * S * boost), kind === 'mono' ? 11 : 12);
   ctx.font = kind === 'bs' ? `${weight} ${z}px BS` : kind === 'serif' ? `${weight >= 600 ? 'bold' : 'normal'} ${z}px ${SERIF}` : `${weight} ${z}px ${MONO}`;
 }
 // down-pointing hand, drawn as hard pixels
@@ -310,20 +315,23 @@ sections.boot = {
     this.glyph = Array.from({ length: cols }, () => Array.from({ length: rows }, rg));
     this.maskKey = W + 'x' + H;
   },
+  // intro runs faster than real time, and faster still for someone who has seen it before
+  speed: (() => { try { return localStorage.getItem('ps_seen') ? 2.8 : 1.6; } catch (_) { return 1.6; } })(),
+  skip() { if (this.t > 0.15 && !swap) startSwap('hero'); },
   update(dt) {
-    this.t += dt;
+    dt *= this.speed; this.t += dt;
     const real = total ? loaded / total : 0;
     this.shown = Math.min(Math.max(this.shown, Math.min(real, this.t / 2.6)), this.shown + dt * 0.8);
     if (this.t > 1.6) this.rain.update(dt * (this.lockT > 0 ? 0.7 : 1));
     if (this.rain.cols && (!this.mask || this.maskKey !== W + 'x' + H)) this.buildMask();
     // once loaded, rain heads that pass over the name freeze into it
-    if (this.lockT < 0 && (this.shown >= 0.999 || this.t > 9) && this.t > 3.4) this.lockT = this.t;
+    if (this.lockT < 0 && (this.shown >= 0.999 || this.t > 4.6) && this.t > 3.4) this.lockT = this.t;
     if (this.lockT > 0 && this.mask) {
       const r = this.rain;
       r.drops.forEach((d, c) => { const hy = Math.floor(d.y); for (let k = 0; k < 3; k++) { const y = hy - k; if (y < 0 || y >= r.rows) continue; for (let a = 0; a < 2; a++) for (let b2 = 0; b2 < 2; b2++) { const fc = c * 2 + a, fr = y * 2 + b2; if (this.mask[fc][fr] && this.lock[fc][fr] < 0) this.lock[fc][fr] = this.t; } } });
       // force-complete after a beat so it never stalls
       if (this.t - this.lockT > 1.6) this.mask.forEach((col, c) => col.forEach((m, y) => { if (m && this.lock[c][y] < 0 && Math.random() < dt * 6) this.lock[c][y] = this.t; }));
-      if (this.t - this.lockT > 3.1 && !swap) startSwap('hero');
+      if (this.t - this.lockT > 3.1 && !swap) { try { localStorage.setItem('ps_seen', '1'); } catch (_) {} startSwap('hero'); }
     }
   },
   drawUI() {
@@ -358,6 +366,7 @@ sections.boot = {
     // loading readout, bottom-left
     const by = H - W * 0.05, n = 20, filled = Math.floor(this.shown * n);
     ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.75)'; ctx.fillRect(x - 12 * S, by - 34 * S, 560 * S, 52 * S); ctx.restore();
+    if (this.t > 0.4 && !swap) text((MOBILE ? 'TAP' : 'CLICK OR PRESS ANY KEY') + ' TO SKIP  ▸▸', PORTRAIT ? W / 2 : W - x, PORTRAIT ? by - 80 * S : y0, { size: PORTRAIT ? 22 : 18, align: PORTRAIT ? 'center' : 'right', color: Math.floor(time * 2) % 2 ? AMBER : 'rgba(255,179,71,.55)' });
     text('> LOADING REEL  [' + '#'.repeat(filled) + '-'.repeat(n - filled) + ']  ' + String(Math.round(this.shown * 100)).padStart(3, ' ') + '%   ' + loaded + '/' + total + ' FILES', x, by, { size: 18, color: GREEN });
   },
 };
@@ -502,13 +511,21 @@ sections.work = (() => {
   const backHolder = new THREE.Group(); backHolder.add(back.group); back.group.position.z = -9; backHolder.position.set(0, 2.1, -8); backHolder.rotation.z = 0.12; scene.add(backHolder);
   holder.position.y = -0.25; holder.rotation.z = -0.09; holder.rotation.x = 0.04;
   let idx = 0, off = 0, offV = 0, drag = null, titleT = 1, lastIdx = 0, hovered = -1;
+  // first-visit coach: a swiping hand + a little wiggle of the strip, gone after the first browse
+  let coach = (() => { try { return !localStorage.getItem('ps_browsed'); } catch (_) { return true; } })(), coachT = 0, nudgeT = 0;
+  const browsed = () => { if (!coach) return; coach = false; try { localStorage.setItem('ps_browsed', '1'); } catch (_) {} };
+  const badge = new THREE.Box3(), bv = new THREE.Vector3(); let badgePos = null;
   const setIdx = (i) => { const n = Math.max(0, Math.min(PROJECTS.length - 1, i)); if (n !== idx) { lastIdx = idx; idx = n; titleT = 0; } };
 
   return {
     scene, camera,
     get idx() { return idx; }, setIdx,
+    enter() { coachT = 0; nudgeT = coach ? 0 : 99; },
     update(dt, { tin, tout }) {
-      const target = -strip.thetas[idx] + (drag ? drag.extra : 0);
+      coachT += dt; nudgeT += dt;
+      if (coach && coachT > 9) browsed();
+      const nudge = nudgeT > 0.9 && nudgeT < 2.6 ? Math.sin((nudgeT - 0.9) * 7.4) * 0.05 * (1 - (nudgeT - 0.9) / 1.7) : 0;
+      const target = -strip.thetas[idx] + (drag ? drag.extra : 0) + nudge;
       if (drag) off = target; else { offV += (target - off) * 90 * dt; offV *= Math.exp(-dt * 11); off += offV * dt; }
       strip.group.rotation.y = off;
       back.group.rotation.y = -off * 0.5 - time * 0.015;
@@ -537,6 +554,8 @@ sections.work = (() => {
       camera.rotation.x = -x * 0.2;
       const h = pick(camera, strip.panels);
       hovered = h ? h.object.userData.index : -1;
+      badge.setFromObject(strip.panels[idx]); bv.set((badge.min.x + badge.max.x) / 2, badge.min.y, badge.max.z).project(camera);
+      badgePos = bv.z < 1 ? [(bv.x + 1) / 2 * W, (1 - bv.y) / 2 * H] : null;
       wantPointer = wantPointer || hovered >= 0 || !!drag;
     },
     drawUI(a) {
@@ -544,13 +563,15 @@ sections.work = (() => {
       ctx.save(); ctx.globalAlpha = a;
       text(p.title, W / 2, H * 0.2 - (1 - t) * 30 * S, { size: 88, kind: 'bs', align: 'center', glow: 26, color: '#eaf9ff', alpha: t, fit: W * 0.9 });
       ctx.save(); ctx.globalAlpha *= t;
+      { const bw = Math.min(W * 0.92, (PORTRAIT ? W * 0.9 : 760 * S)), by0 = H * 0.2 + 18 * S;
+        ctx.save(); ctx.globalAlpha *= 0.62; ctx.fillStyle = '#01060d'; ctx.fillRect(W / 2 - bw / 2, by0, bw, 76 * S); ctx.restore(); }
       font(24); const cw = ctx.measureText(p.cat + '  •  ').width, vw = ctx.measureText('View project →').width;
       const sep = PORTRAIT ? ' · ' : '   ·   ', meta = (p.client ? 'CLIENT: ' + p.client.toUpperCase() + sep : '') + (p.portrait ? '9:16 VERTICAL' : '16:9') + sep + p.year;
       if (PORTRAIT) {
         // phones: one line each, centred, shrunk to fit the width
         text(p.cat, W / 2, H * 0.2 + 46 * S, { size: 24, align: 'center', color: CYAN, fit: W * 0.9 });
         text(meta, W / 2, H * 0.2 + 82 * S, { size: 16, align: 'center', color: DIM, fit: W * 0.8 });
-        link('[ View project → ]', W / 2, H * 0.74, () => openProject(idx), { size: 30, align: 'center', color: GREEN });
+        link('[ View project → ]', W / 2, H * 0.71, () => openProject(idx), { size: 30, align: 'center', color: GREEN });
       } else {
         const sx = W / 2 - (cw + vw) / 2;
         text(p.cat + '  •  ', sx, H * 0.2 + 46 * S, { size: 24, color: CYAN });
@@ -559,27 +580,55 @@ sections.work = (() => {
       }
       ctx.restore();
       // arrows + pager
-      const ay = H * 0.88, aw = 56 * S;
-      [[-1, W * 0.06], [1, W * 0.94 - aw]].forEach(([d, x]) => {
-        const hov = hoverIn(x, ay - aw / 2, aw, aw);
-        box(x, ay - aw / 2, aw, aw, { color: hov ? '#fff' : CYAN, lw: 2 });
-        text(d < 0 ? '<' : '>', x + aw / 2, ay + 10 * S, { size: 30, align: 'center', color: hov ? '#fff' : CYAN });
-        region(x, ay - aw / 2, aw, aw, () => setIdx(idx + d));
+      const ay = H * 0.88, bh = (PORTRAIT ? 64 : 52) * S, bw = 150 * S, aby = PORTRAIT ? H * 0.8 : ay;
+      [[-1, W * 0.05, '◂ PREV'], [1, W * 0.95 - bw, 'NEXT ▸']].forEach(([d, x, label]) => {
+        const end = (d < 0 && idx === 0) || (d > 0 && idx === PROJECTS.length - 1);
+        const hov = !end && hoverIn(x, aby - bh / 2, bw, bh);
+        ctx.save(); ctx.globalAlpha *= end ? 0.3 : 1;
+        if (hov) { ctx.fillStyle = 'rgba(166,235,255,.14)'; ctx.fillRect(x, aby - bh / 2, bw, bh); }
+        box(x, aby - bh / 2, bw, bh, { color: hov ? '#fff' : CYAN, lw: 2 });
+        text(label, x + bw / 2, aby + 7 * S, { size: 20, align: 'center', color: hov ? '#fff' : CYAN });
+        ctx.restore();
+        if (!end) region(x, aby - bh / 2, bw, bh, () => { browsed(); setIdx(idx + d); }, d < 0 ? 'prev' : 'next');
       });
+      // OPEN badge under the centre panel: on hover with a mouse, always on touch screens
+      if (badgePos && !drag && !PORTRAIT) {
+        const show = MOBILE ? 1 : (hovered === idx ? 1 : 0);
+        if (show) {
+          const lbl = MOBILE ? 'TAP TO OPEN ▸' : '▶ OPEN PROJECT', [bx, byy] = badgePos;
+          font(18); const tw = ctx.measureText(lbl).width + 28 * S, th = 34 * S, yy = Math.min(byy + 14 * S, ay - bh);
+          ctx.save(); ctx.globalAlpha *= MOBILE ? 0.75 + 0.25 * Math.sin(time * 4) : 1;
+          ctx.fillStyle = GREEN; ctx.fillRect(bx - tw / 2, yy, tw, th);
+          text(lbl, bx, yy + th / 2 + 6 * S, { size: 18, align: 'center', color: '#02140a', glow: 0 });
+          ctx.restore();
+          region(bx - tw / 2, yy, tw, th, () => openProject(idx), 'open-badge');
+        }
+      }
+      // first visit: a hand swiping across the strip
+      if (coach && coachT > 0.6) {
+        const k = clamp01((coachT - 0.6) / 0.4) * clamp01((9 - coachT) / 0.6);
+        const cx = W / 2 + Math.sin(coachT * 2.4) * 70 * S, cy = H * 0.56;
+        ctx.save(); ctx.globalAlpha *= k;
+        ctx.fillStyle = 'rgba(1,6,13,.78)'; const cw2 = (PORTRAIT ? W * 0.88 : 700 * S); ctx.fillRect(W / 2 - cw2 / 2, cy - 64 * S, cw2, 128 * S);
+        box(W / 2 - cw2 / 2, cy - 64 * S, cw2, 128 * S, { color: AMBER, lw: 1.5, alpha: 0.7 });
+        text('⟵   ' + (MOBILE ? 'SWIPE' : 'DRAG') + ' TO BROWSE   ⟶', cx, cy - 14 * S, { size: 26, align: 'center', color: AMBER, fit: cw2 * 0.92 });
+        text(MOBILE ? 'tap the centre screen to open' : 'click the centre screen to open  ·  ← → keys too', W / 2, cy + 30 * S, { size: 16, align: 'center', color: CYAN, fit: cw2 * 0.92 });
+        ctx.restore();
+      }
       PROJECTS.forEach((_, i) => {
         const x = W / 2 + (i - (PROJECTS.length - 1) / 2) * 22 * S;
         ctx.save(); ctx.fillStyle = i === idx ? '#fff' : DIM; ctx.shadowColor = CYAN; ctx.shadowBlur = 0;
         ctx.beginPath(); ctx.arc(x, ay, (i === idx ? 5 : 3.5) * S, 0, 7); ctx.fill(); ctx.restore();
         region(x - 9 * S, ay - 12 * S, 18 * S, 24 * S, () => setIdx(i));
       });
-      text(String(idx + 1).padStart(2, '0') + ' / ' + String(PROJECTS.length).padStart(2, '0') + (PORTRAIT ? '   ·   swipe · tap' : '   ·   scroll · drag · click'), W / 2, ay + 44 * S, { size: 16, align: 'center', color: DIM });
+      text(String(idx + 1).padStart(2, '0') + ' / ' + String(PROJECTS.length).padStart(2, '0') + (PORTRAIT ? '  ·  swipe to browse' : '   ·   drag, scroll or use ← → to browse  ·  click to open'), W / 2, ay + 46 * S, { size: 16, align: 'center', color: DIM, fit: W * 0.9 });
       ctx.restore();
     },
     onWheel(dir) {
-      if ((dir > 0 && idx < PROJECTS.length - 1) || (dir < 0 && idx > 0)) { setIdx(idx + dir); return true; }
+      if ((dir > 0 && idx < PROJECTS.length - 1) || (dir < 0 && idx > 0)) { browsed(); setIdx(idx + dir); return true; }
       return false;
     },
-    onDown() { drag = { x: pointer.px, start: idx, extra: 0 }; },
+    onDown() { drag = { x: pointer.px, start: idx, extra: 0 }; browsed(); },
     onMove() { if (drag) drag.extra = (pointer.px - drag.x) / W * 2.2; },
     onUp() {
       if (!drag) return;
@@ -591,7 +640,7 @@ sections.work = (() => {
       const h = pick(camera, strip.panels); if (!h) return;
       const i = h.object.userData.index; if (i === idx) openProject(i); else setIdx(i);
     },
-    onKey(e) { if (e.key === 'ArrowRight') { setIdx(idx + 1); return true; } if (e.key === 'ArrowLeft') { setIdx(idx - 1); return true; } if (e.key === 'Enter') { openProject(idx); return true; } return false; },
+    onKey(e) { if (e.key === 'ArrowRight') { browsed(); setIdx(idx + 1); return true; } if (e.key === 'ArrowLeft') { browsed(); setIdx(idx - 1); return true; } if (e.key === 'Enter') { openProject(idx); return true; } return false; },
   };
 })();
 
@@ -902,7 +951,7 @@ function resize() {
   W = Math.floor(DW / PIX); H = Math.floor(DH / PIX); PORTRAIT = W / H < 0.85; S = PORTRAIT ? Math.min(H / 1080, W / 700) : H / 1080;
   renderer.setSize(DW, DH, false);
   rtScene.setSize(DW, DH); rtA.setSize(DW, DH); rtB.setSize(DW, DH);
-  ui.width = W; ui.height = H; uiTex.dispose(); uiTex = makeUITex(); composeMat.uniforms.tUI.value = uiTex;
+  ui.width = W; ui.height = H; uiTex.dispose(); uiTex = makeUITex(); composeMat.uniforms.tUI.value = uiTex; crtMat.uniforms.tUI.value = uiTex;
   crtMat.uniforms.res.value.set(DW, DH); crtMat.uniforms.dev.value.set(DW, DH); crtMat.uniforms.pix.value = PIX;
   dotCache.clear();
   Object.values(sections).forEach((s) => { s.camera.aspect = W / H; s.camera.updateProjectionMatrix(); });
@@ -926,7 +975,9 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
 canvas.addEventListener('pointerup', (e) => {
-  const wasDown = pointer.down; setPointer(e); pointer.down = false; if (trans || !wasDown) return;
+  const wasDown = pointer.down; setPointer(e); pointer.down = false;
+  if (cur === 'boot') { sections.boot.skip(); return; }
+  if (trans || !wasDown) return;
   if (menuOpen) { if (pointer.moved < (e.pointerType === 'touch' ? 30 : 7)) { const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h)); if (r) r.onClick(); else menuOpen = false; } return; }
   const s = sections[cur]; s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
@@ -940,7 +991,8 @@ canvas.addEventListener('pointerup', (e) => {
 let wheelAcc = 0, wheelLock = 0;
 addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (trans || swap || cur === 'boot' || performance.now() < wheelLock) { wheelAcc = 0; return; }
+  if (cur === 'boot') { sections.boot.skip(); return; }
+  if (trans || swap || performance.now() < wheelLock) { wheelAcc = 0; return; }
   wheelAcc += e.deltaY; if (Math.abs(wheelAcc) < 40) return;
   const dir = Math.sign(wheelAcc); wheelAcc = 0;
   const s = sections[cur];
@@ -948,7 +1000,8 @@ addEventListener('wheel', (e) => {
   wheelLock = performance.now() + 900; step(dir);
 }, { passive: false });
 addEventListener('keydown', (e) => {
-  if (trans || swap || cur === 'boot') return;
+  if (cur === 'boot') { sections.boot.skip(); return; }
+  if (trans || swap) return;
   const s = sections[cur];
   if (s.onKey && s.onKey(e)) { e.preventDefault(); return; }
   if (['ArrowDown', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); step(1); }
