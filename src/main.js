@@ -320,7 +320,8 @@ sections.boot = {
   skip() { if (this.t > 0.15 && !swap) startSwap('hero'); },
   enter() { if (this.t === 0) return; Object.assign(this, { t: 0, shown: 0, lockT: -1, mask: null, rain: makeRain(), speed: 2.8 }); },
   update(dt) {
-    dt *= this.speed; this.t += dt;
+    // typed lines run fast; once the rain starts forming the name, slow to near real time so it can be seen
+    dt *= this.t < 1.6 ? this.speed : Math.min(this.speed, 1.05); this.t += dt;
     const real = total ? loaded / total : 0;
     this.shown = Math.min(Math.max(this.shown, Math.min(real, this.t / 2.6)), this.shown + dt * 0.8);
     if (this.t > 1.6) this.rain.update(dt * (this.lockT > 0 ? 0.7 : 1));
