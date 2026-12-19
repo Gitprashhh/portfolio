@@ -275,6 +275,7 @@ function go(to, opts = {}) {
   if (trans || swap || to === cur || !sections[to]) return;
   trans = { from: cur, to, t: 0, dur: opts.dur || (REDUCED ? 0.5 : 1.25), dir: order.indexOf(to) >= order.indexOf(cur) ? 1 : -1 };
   sections[to].enter?.(trans);
+  if (!REDUCED) { transRain.burst(); transRain2.burst(); }
 }
 function step(dir) { const i = order.indexOf(cur); if (i < 0) return; const j = i + dir; if (j >= 0 && j < order.length) go(order[j]); }
 
@@ -285,14 +286,16 @@ function persp(fov = 45) { const c = new THREE.PerspectiveCamera(fov, W / H, 0.0
 const AMBER = '#ffb347';
 const GLYPHS = 'ｦｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789Z:.=*+-<>¦';
 const rg = () => GLYPHS[(Math.random() * GLYPHS.length) | 0];
-function makeRain() {
+function makeRain(cell = 15) {
   let cols = 0, rows = 0, cw = 0, grid = [], drops = [], key = '';
   function setup() {
-    cw = Math.max(9, Math.round(15 * S)); cols = Math.ceil(W / cw); rows = Math.ceil(H / cw) + 1; key = W + 'x' + H;
+    cw = Math.max(8, Math.round(cell * S)); cols = Math.ceil(W / cw); rows = Math.ceil(H / cw) + 1; key = W + 'x' + H;
     grid = Array.from({ length: cols }, () => Array.from({ length: rows }, rg));
     drops = Array.from({ length: cols }, () => ({ y: -Math.random() * rows * 1.5, v: 9 + Math.random() * 22, len: 8 + ((Math.random() * 22) | 0) }));
   }
   return {
+    // fill the screen at once: heads already spread down the screen, long tails (used for section changes)
+    burst() { if (!cols || key !== W + 'x' + H) setup(); drops.forEach((d) => { d.y = Math.random() * rows * 0.9 - rows * 0.15; d.v = 16 + Math.random() * 26; d.len = 14 + ((Math.random() * 30) | 0); }); },
     get cw() { return cw; }, get cols() { return cols; }, get rows() { return rows; }, drops,
     heads() { return drops; },
     update(dt) {
@@ -321,7 +324,7 @@ function makeRain() {
     },
   };
 }
-const transRain = makeRain();
+const transRain = makeRain(12), transRain2 = makeRain(17);   // two layers of different glyph size = dense rain
 // each section's phosphor colour; the transition rain turns from one to the next, column by column
 const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
 const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
@@ -613,7 +616,7 @@ sections.work = (() => {
       }
       ctx.restore();
       // arrows + pager
-      const ay = H * 0.88, bh = (PORTRAIT ? 64 : 52) * S, bw = 150 * S, aby = PORTRAIT ? H * 0.8 : ay;
+      const ay = PORTRAIT ? H * 0.855 : H * 0.88, bh = (PORTRAIT ? 64 : 52) * S, bw = 150 * S, aby = PORTRAIT ? H * 0.785 : ay;
       [[-1, W * 0.05, '◂ PREV'], [1, W * 0.95 - bw, 'NEXT ▸']].forEach(([d, x, label]) => {
         const end = (d < 0 && idx === 0) || (d > 0 && idx === PROJECTS.length - 1);
         const hov = !end && hoverIn(x, aby - bh / 2, bw, bh);
@@ -655,9 +658,9 @@ sections.work = (() => {
         region(x - 9 * S, ay - 12 * S, 18 * S, 24 * S, () => setIdx(i));
       });
       const cnt = String(idx + 1).padStart(2, '0') + ' / ' + String(PROJECTS.length).padStart(2, '0');
-      if (PORTRAIT) text(cnt + '  ·  ⟵ swipe to browse ⟶', W / 2, ay + 46 * S, { size: 16, align: 'center', color: DIM });
-      else text(cnt, W / 2 - (PROJECTS.length / 2) * 22 * S - 18 * S, ay + 6 * S, { size: 16, align: 'right', color: DIM });
-      cueY = PORTRAIT ? null : ay + 52 * S;
+      // counter sits beside the dots, so the row under them is free for the swipe-up instruction
+      text(cnt, W / 2 - (PROJECTS.length / 2) * 22 * S - 18 * S, ay + 6 * S, { size: 16, align: 'right', color: DIM });
+      cueY = PORTRAIT ? Math.min(ay + 64 * S, H - 74 * S) : ay + 52 * S;
       ctx.restore();
     },
     atEnd() { return idx === PROJECTS.length - 1; },
@@ -1190,18 +1193,19 @@ function drawNextCue(a) {
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
   const last = cur === 'work' && sections.work.atEnd?.();
   const col = last ? AMBER : 'rgba(166,235,255,.85)';
-  const label = (MOBILE ? 'SWIPE UP' : 'SCROLL') + '  ·  NEXT: ' + nx;
+  const label = MOBILE ? (last ? 'SEEN THEM ALL?  SWIPE UP FOR ' + nx : 'SWIPE UP  ·  NEXT: ' + nx) : 'SCROLL  ·  NEXT: ' + nx;
+  const fs = MOBILE ? 21 : 15;
   const cy = sections[cur].cueY?.() ?? (PORTRAIT ? H - 92 * S : H - 112 * S), bob = Math.sin(time * 4) * 4 * S;
-  ctx.save(); ctx.globalAlpha = a * (0.75 + 0.25 * Math.sin(time * 3));
-  font(15); const tw = ctx.measureText(label).width;
-  const bw = tw + 70 * S, bh = 40 * S, bx = W / 2 - bw / 2, by = cy - bh / 2;
+  ctx.save(); ctx.globalAlpha = a * (MOBILE ? 0.9 + 0.1 * Math.sin(time * 3) : 0.75 + 0.25 * Math.sin(time * 3));
+  font(fs); const tw = Math.min(ctx.measureText(label).width, W * 0.9 - 70 * S);
+  const bw = tw + 70 * S, bh = (MOBILE ? 50 : 40) * S, bx = W / 2 - bw / 2, by = cy - bh / 2;
   ctx.fillStyle = 'rgba(0,6,10,.7)'; ctx.fillRect(bx, by, bw, bh);
   box(bx, by, bw, bh, { color: col });
   // chevrons
   ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, 2 * S);
   [0, 1].forEach((k) => { const ax = bx + 24 * S, ay = cy + (MOBILE ? 4 : -4) * S - bob * (MOBILE ? 1 : -1) + k * (MOBILE ? -7 : 7) * S, d = MOBILE ? -6 * S : 6 * S;
     ctx.beginPath(); ctx.moveTo(ax - 7 * S, ay); ctx.lineTo(ax, ay + d); ctx.lineTo(ax + 7 * S, ay); ctx.stroke(); });
-  text(label, bx + 44 * S, cy + 5 * S, { size: 15, color: col });
+  text(label, bx + 44 * S, cy + 6 * S, { size: fs, color: col, fit: tw });
   ctx.restore();
   region(bx, by, bw, bh, () => step(1), 'next-section');
 }
@@ -1243,12 +1247,17 @@ function drawChrome(a) {
 
 // ------------------------------------------------------------------ resize
 let QUALITY = 1;   // render-resolution multiplier, tuned live from the frame rate (see perf in frame())
+let VW = innerWidth, VH = innerHeight;   // the part of the screen the visitor can actually see
 function resize() {
+  const vv = window.visualViewport;
+  const use = vv && vv.scale < 1.01;   // ignore pinch-zoom
+  VW = Math.round(use ? vv.width : innerWidth); VH = Math.round(use ? vv.height : innerHeight);
+  canvas.style.width = VW + 'px'; canvas.style.height = VH + 'px';
   // Real device pixels for the 3D scene and the CRT pass; the 2D interface is drawn at
   // roughly 600 rows and scaled up by a whole number with no smoothing, so every letter
   // is made of hard, visible pixels like an old terminal.
-  const dpr = Math.max(0.75, Math.min(devicePixelRatio || 1, MOBILE ? 1.6 : 2560 / innerWidth) * QUALITY);
-  const DW = Math.round(innerWidth * dpr), DH = Math.round(innerHeight * dpr);
+  const dpr = Math.max(0.75, Math.min(devicePixelRatio || 1, MOBILE ? 1.6 : 2560 / VW) * QUALITY);
+  const DW = Math.round(VW * dpr), DH = Math.round(VH * dpr);
   PIX = Math.max(1, Math.round(DH / 600));
   CSSPX = dpr / PIX;
   W = Math.floor(DW / PIX); H = Math.floor(DH / PIX); PORTRAIT = W / H < 0.85; S = PORTRAIT ? Math.min(H / 1080, W / 700) : H / 1080;
@@ -1259,11 +1268,11 @@ function resize() {
   dotCache.clear();
   Object.values(sections).forEach((s) => { s.camera.aspect = W / H; s.camera.updateProjectionMatrix(); });
 }
-addEventListener('resize', resize); resize();
+addEventListener('resize', resize); window.visualViewport?.addEventListener('resize', () => { const vv = visualViewport; if (Math.abs(vv.width - VW) > 1 || Math.abs(vv.height - VH) > 1) resize(); }); resize();
 
 // ------------------------------------------------------------------ input
 function setPointer(e) {
-  const u = e.clientX / innerWidth, v = 1 - e.clientY / innerHeight;
+  const u = e.clientX / VW, v = 1 - e.clientY / VH;
   const [cu, cv] = barrel(u, v);
   pointer.seen = true; pointer.u = cu; pointer.v = cv; pointer.px = cu * W; pointer.py = (1 - cv) * H; pointer.ndc.set(cu * 2 - 1, cv * 2 - 1);
 }
@@ -1284,7 +1293,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (menuOpen) { if (pointer.moved < (e.pointerType === 'touch' ? 30 : 7)) { const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h)); if (r) r.onClick(); else menuOpen = false; } return; }
   const s = sections[cur]; s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
-  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, innerHeight * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
   if (e.pointerType === 'touch' && Math.hypot(dx, dy) > 30) return;   // a sideways or unclear drag is never a tap
   const tapSlop = e.pointerType === 'touch' ? 18 : 7;
   if (Math.hypot(dx, dy) < tapSlop || pointer.moved < 7) {
@@ -1322,12 +1331,12 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ cur, trans: !!trans, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
     for (let i = 0; i < 20; i++) { const [bu, bv] = barrel(u, v); u += tu - bu; v += tv - bv; }
-    return { cx: u * innerWidth, cy: (1 - v) * innerHeight, label: r.label, fn: r.onClick.toString().slice(0, 70) };
+    return { cx: u * VW, cy: (1 - v) * VH, label: r.label, fn: r.onClick.toString().slice(0, 70) };
   }) });
 if (new URLSearchParams(location.search).has('skip')) { cur = 'hero'; sections.hero.enter(null); sections.hero.from = 'work'; }
 { const q = new URLSearchParams(location.search), ss = q.get('s'); if (ss && sections[ss]) { cur = ss; sections[ss].enter?.(null); if (ss === 'project') sections.project.i = +q.get('p') || 0; if (ss === 'work' && q.get('p')) sections.work.setIdx(+q.get('p')); }
@@ -1377,8 +1386,11 @@ function frame(manual) {
   sec.drawUI(uiA);
   if (active !== 'boot') drawChrome(trans || swap ? uiA : 1);
   // section changes pass through a burst of digital rain
-  if (trans && !REDUCED) { const k = Math.min(1, trans.t); transRain.update(dt * 2.2); const A = TINT[trans.from] || TINT.boot, B = TINT[trans.to] || TINT.boot;
-    transRain.draw(0.95 * Math.exp(-Math.pow((k - 0.5) / 0.16, 2)), null, (c) => { const u = clamp01((k - 0.3 - colHash(c) * 0.3) / 0.12); return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, A[2] + (B[2] - A[2]) * u]; }); }
+  if (trans && !REDUCED) { const k = Math.min(1, trans.t); transRain.update(dt * 1.6); transRain2.update(dt * 1.3);
+    const A = TINT[trans.from] || TINT.boot, B = TINT[trans.to] || TINT.boot, env = Math.exp(-Math.pow((k - 0.5) / 0.22, 2));
+    const tint = (seed) => (c) => { const u = clamp01((k - 0.3 - colHash(c + seed) * 0.3) / 0.12); return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, A[2] + (B[2] - A[2]) * u]; };
+    ctx.save(); ctx.translate(transRain.cw * 0.5, 0); transRain2.draw(Math.min(1, 0.9 * env), null, tint(97)); ctx.restore();   // back layer, between the front columns
+    transRain.draw(Math.min(1, 1.15 * env), null, tint(0)); }
   uiTex.needsUpdate = true;
 
   flashV *= Math.exp(-dt * 7);

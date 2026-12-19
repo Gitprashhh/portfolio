@@ -8,7 +8,8 @@
 <style>
   @font-face { font-family: VT; src: url(media/VT323.woff2) format('woff2'); font-display: block; }
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
-  #gl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+  /* sized to the visible area: 100vh on phones includes the space under the browser bars (JS sets exact px) */
+  #gl { position: fixed; left: 0; top: 0; width: 100%; height: 100%; height: 100dvh; display: block; touch-action: none; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 </style>
 </head>
