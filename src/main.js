@@ -1057,7 +1057,7 @@ sections.void = (() => {
   const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
   const ENDS = ['panic'];   // the user's pick: kernel panic only (warp, wormhole and singularity drawings kept below, unused)
   const MSG = { warp: 'HYPERSPACE JUMP ENGAGED', panic: 'PRASH-OS KERNEL PANIC', wormhole: 'ENTERING WORMHOLE', singularity: 'SINGULARITY DETECTED' };
-  let state = 'idle', st = 0, end = 'panic', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null;
+  let state = 'idle', st = 0, end = 'panic', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null, latch = -1;
   let pts = [];
   const pick = () => {
     let last = ''; try { last = localStorage.getItem('ps_end') || ''; } catch (_) { /* private mode */ }
@@ -1070,6 +1070,7 @@ sections.void = (() => {
   const seedPts = () => { pts = Array.from({ length: 420 }, () => ({ a: Math.random() * 7, r: Math.random(), z: Math.random(), c: (Math.random() * 3) | 0, ch: rg() })); };
   return {
     scene, camera,
+    charging() { return hold > 0.05 || state !== 'idle'; },
     enter() { state = 'idle'; hold = 0; cap = (Math.random() * CAPS.length) | 0; seedPts(); },
     update(dt) {
       stars.rotation.z += dt * (state === 'fx' && end === 'warp' ? 0.6 : 0.02);
@@ -1078,7 +1079,9 @@ sections.void = (() => {
       if (state === 'fx' && time - st > 3.6 && !swap) { state = 'done'; flashV = 1; startSwap('boot'); }
       wiggle = Math.max(0, wiggle - dt);
       // holding the plate charges it; letting go drains it
-      const over = plate && pointer.down && hoverIn(plate[0], plate[1], plate[2], plate[3]);
+      const inside = plate && hoverIn(plate[0], plate[1], plate[2], plate[3]);
+      if (pointer.down && inside && latch !== pointer.t0 && performance.now() - pointer.t0 < 400) latch = pointer.t0;   // this touch started on the plate
+      const over = plate && pointer.down && (inside || (MOBILE && latch === pointer.t0));   // phones: a drifting thumb keeps charging
       if (state === 'idle') { if (over) { hold += dt / 1.5; if (hold >= 1) press(); } else if (hold > 0) { if (hold > 0.25 && !pointer.down) dropT = time; hold = Math.max(0, hold - dt * 2.5); } }
     },
     drawUI(a) {
@@ -1092,7 +1095,7 @@ sections.void = (() => {
         const RED = '#ff4d4d', shake = (state === 'count' ? 5 : hold * 4 + Math.sin(wiggle * 40) * 6 * wiggle) * S;
         const pw = Math.min(W * (PORTRAIT ? 0.86 : 0.5), 620 * S), ph = (PORTRAIT ? 150 : 140) * S, c = 22 * S;
         const px = cx - pw / 2 + (Math.random() - 0.5) * shake, py = cy - ph / 2 + (Math.random() - 0.5) * shake;
-        plate = [px, py, pw, ph];
+        const pad = MOBILE ? 28 * CSSPX : 6 * S; plate = [cx - pw / 2 - pad, cy - ph / 2 - pad, pw + 2 * pad, ph + 2 * pad];   // steady, padded hit area
         const chamfer = (x, y, w, h, k) => { ctx.beginPath(); ctx.moveTo(x + k, y); ctx.lineTo(x + w - k, y); ctx.lineTo(x + w, y + k); ctx.lineTo(x + w, y + h - k); ctx.lineTo(x + w - k, y + h); ctx.lineTo(x + k, y + h); ctx.lineTo(x, y + h - k); ctx.lineTo(x, y + k); ctx.closePath(); };
         // outer bracket + labels
         ctx.save(); ctx.strokeStyle = 'rgba(166,235,255,.35)'; ctx.lineWidth = Math.max(1, 1.2 * S); chamfer(px - 14 * S, py - 14 * S, pw + 28 * S, ph + 28 * S, c + 10 * S); ctx.stroke(); ctx.restore();
@@ -1287,6 +1290,7 @@ function resize() {
   ui.width = W; ui.height = H; uiTex.dispose(); uiTex = makeUITex(); composeMat.uniforms.tUI.value = uiTex; crtMat.uniforms.tUI.value = uiTex;
   crtMat.uniforms.res.value.set(DW, DH); crtMat.uniforms.dev.value.set(DW, DH); crtMat.uniforms.pix.value = PIX;
   dotCache.clear();
+  pointer.px = pointer.u * W; pointer.py = (1 - pointer.v) * H;   // toolbar show/hide resizes mid-touch
   Object.values(sections).forEach((s) => { s.camera.aspect = W / H; s.camera.updateProjectionMatrix(); });
 }
 addEventListener('resize', resize); window.visualViewport?.addEventListener('resize', () => { const vv = visualViewport; if (Math.abs(vv.width - VW) > 1 || Math.abs(vv.height - VH) > 1) resize(); }); resize();
@@ -1307,6 +1311,8 @@ canvas.addEventListener('pointerdown', (e) => {
   playAll([heroVid.v]);
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
+canvas.addEventListener('pointercancel', () => { pointer.down = false; sections[cur].onUp?.(); });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerup', (e) => {
   const wasDown = pointer.down; setPointer(e); pointer.down = false;
   if (cur === 'boot') { sections.boot.skip(); return; }
@@ -1314,7 +1320,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (menuOpen) { if (pointer.moved < (e.pointerType === 'touch' ? 30 : 7)) { const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h)); if (r) r.onClick(); else menuOpen = false; } return; }
   const s = sections[cur]; s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
-  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project' && !(cur === 'void' && sections.void.charging?.())) step(dy < 0 ? 1 : -1); return; }
   const quick = performance.now() - pointer.t0 < 450;
   if (e.pointerType === 'touch' && Math.hypot(dx, dy) > (quick ? 30 : 22)) return;   // a real drag is never a tap
   const tapSlop = e.pointerType === 'touch' ? (quick ? 30 : 22) : 7;
