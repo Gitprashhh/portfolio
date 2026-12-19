@@ -1149,7 +1149,7 @@ function drawNextCue(a) {
     ctx.beginPath(); ctx.moveTo(ax - 7 * S, ay); ctx.lineTo(ax, ay + d); ctx.lineTo(ax + 7 * S, ay); ctx.stroke(); });
   text(label, bx + 44 * S, cy + 5 * S, { size: 15, color: col });
   ctx.restore();
-  region(bx, by - 10 * S, bw, bh + 20 * S, () => step(1), 'next-section');
+  region(bx, by, bw, bh, () => step(1), 'next-section');
 }
 function drawChrome(a) {
   if (cur === 'boot' || cur === 'project' || (cur === 'void' && sections.void.busy())) return;
@@ -1229,23 +1229,27 @@ canvas.addEventListener('pointerup', (e) => {
   if (menuOpen) { if (pointer.moved < (e.pointerType === 'touch' ? 30 : 7)) { const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h)); if (r) r.onClick(); else menuOpen = false; } return; }
   const s = sections[cur]; s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
-  if (e.pointerType === 'touch' && Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.3) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, innerHeight * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && Math.hypot(dx, dy) > 30) return;   // a sideways or unclear drag is never a tap
   const tapSlop = e.pointerType === 'touch' ? 18 : 7;
   if (Math.hypot(dx, dy) < tapSlop || pointer.moved < 7) {
     const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h));
     if (r) r.onClick(); else if (menuOpen) menuOpen = false; else s.onClick?.();
   }
 });
-let wheelAcc = 0, wheelLock = 0;
+let wheelAcc = 0, wheelLock = 0, wheelLast = 0, wheelQuiet = false;
 addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (cur === 'boot') { sections.boot.skip(); return; }
-  if (trans || swap || performance.now() < wheelLock) { wheelAcc = 0; return; }
+  const now = performance.now(), gap = now - wheelLast; wheelLast = now;
+  if (cur === 'boot') { sections.boot.skip(); wheelQuiet = true; return; }
+  // trackpads keep sending momentum for a second or two: ignore it until the wheel has rested for 220 ms
+  if (wheelQuiet) { if (gap < 220) { wheelAcc = 0; return; } wheelQuiet = false; }
+  if (trans || swap || now < wheelLock) { wheelAcc = 0; wheelQuiet = true; return; }
   wheelAcc += e.deltaY; if (Math.abs(wheelAcc) < 40) return;
   const dir = Math.sign(wheelAcc); wheelAcc = 0;
   const s = sections[cur];
   if (s.onWheel && s.onWheel(dir)) { wheelLock = performance.now() + 420; return; }
-  wheelLock = performance.now() + 900; step(dir);
+  wheelLock = performance.now() + 900; wheelQuiet = true; step(dir);
 }, { passive: false });
 addEventListener('keydown', (e) => {
   if (cur === 'boot') { sections.boot.skip(); return; }
