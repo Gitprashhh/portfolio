@@ -607,7 +607,13 @@ sections.work = (() => {
         // phones: one line each, centred, shrunk to fit the width
         text(p.cat, W / 2, H * 0.2 + 46 * S, { size: 24, align: 'center', color: CYAN, fit: W * 0.9 });
         text(meta, W / 2, H * 0.2 + 82 * S, { size: 16, align: 'center', color: DIM, fit: W * 0.8 });
-        link('[ View project → ]', W / 2, H * 0.71, () => openProject(idx), { size: 30, align: 'center', color: GREEN });
+        { // phones: a solid, thumb-sized button
+          font(24); const lbl = '▶  VIEW PROJECT', bw2 = Math.min(W * 0.8, ctx.measureText(lbl).width + 60 * S), bh2 = Math.max(52 * S, 50 * CSSPX), bx2 = W / 2 - bw2 / 2, by2 = H * 0.71 - bh2 / 2;
+          ctx.save(); ctx.globalAlpha *= 0.85 + 0.15 * Math.sin(time * 3); ctx.fillStyle = 'rgba(109,255,156,.16)'; ctx.fillRect(bx2, by2, bw2, bh2); ctx.restore();
+          box(bx2, by2, bw2, bh2, { color: GREEN, lw: 2 });
+          text(lbl, W / 2, H * 0.71 + 8 * S, { size: 24, align: 'center', color: GREEN, glow: 14 });
+          region(bx2 - 10 * S, by2 - 8 * S, bw2 + 20 * S, bh2 + 16 * S, () => openProject(idx), 'View project');
+        }
       } else {
         const sx = W / 2 - (cw + vw) / 2;
         text(p.cat + '  •  ', sx, H * 0.2 + 46 * S, { size: 24, color: CYAN });
@@ -670,7 +676,7 @@ sections.work = (() => {
       return false;
     },
     onDown() { drag = { x: pointer.px, start: idx, extra: 0 }; browsed(); },
-    onMove() { if (drag) drag.extra = (pointer.px - drag.x) / W * 2.2; },
+    onMove() { if (!drag) return; const dpx = (pointer.px - drag.x) / CSSPX; drag.extra = Math.abs(dpx) < 14 && !drag.live ? 0 : (drag.live = true, (pointer.px - drag.x) / W * 2.2); },
     onUp() {
       if (!drag) return;
       const moved = drag.extra; drag = null;
@@ -1282,7 +1288,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointerdown', (e) => {
   setPointer(e); try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* not every pointer can be captured */ }
-  Object.assign(pointer, { down: true, moved: 0, lx: e.clientX, ly: e.clientY, sx: e.clientX, sy: e.clientY });
+  Object.assign(pointer, { down: true, moved: 0, lx: e.clientX, ly: e.clientY, sx: e.clientX, sy: e.clientY, t0: performance.now() });
   playAll([heroVid.v]);
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
@@ -1294,8 +1300,9 @@ canvas.addEventListener('pointerup', (e) => {
   const s = sections[cur]; s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
   if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project') step(dy < 0 ? 1 : -1); return; }
-  if (e.pointerType === 'touch' && Math.hypot(dx, dy) > 30) return;   // a sideways or unclear drag is never a tap
-  const tapSlop = e.pointerType === 'touch' ? 18 : 7;
+  const quick = performance.now() - pointer.t0 < 450;
+  if (e.pointerType === 'touch' && Math.hypot(dx, dy) > (quick ? 30 : 22)) return;   // a real drag is never a tap
+  const tapSlop = e.pointerType === 'touch' ? (quick ? 30 : 22) : 7;
   if (Math.hypot(dx, dy) < tapSlop || pointer.moved < 7) {
     const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h));
     if (r) r.onClick(); else if (menuOpen) menuOpen = false; else s.onClick?.();
