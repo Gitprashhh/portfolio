@@ -24,7 +24,6 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPrefer
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.setPixelRatio(1);
 const rtScene = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: MOBILE ? 0 : 4 });
-const rtScene2 = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: 0 });   // incoming section during a sweep
 let rtA = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
 let rtB = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
 const ui = document.createElement('canvas');
@@ -39,33 +38,17 @@ const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 const VS = 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }';
 const composeMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
-  uniforms: { tScene: { value: null }, tScene2: { value: null }, wipe: { value: -1 }, wdir: { value: 1 }, tintA: { value: new THREE.Color() }, tintB: { value: new THREE.Color() }, tUI: { value: uiTex }, tPrev: { value: null }, decay: { value: 0.5 }, flash: { value: 0 },
+  uniforms: { tScene: { value: null }, tUI: { value: uiTex }, tPrev: { value: null }, decay: { value: 0.5 }, flash: { value: 0 },
     tVid: { value: null }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tScene, tScene2, tUI, tPrev, tVid; uniform float decay, flash, vAmt, lZ, lAmt, wipe, wdir; uniform vec3 tintA, tintB; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
+    uniform sampler2D tScene, tUI, tPrev, tVid; uniform float decay, flash, vAmt, lZ, lAmt; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
     vec3 vid(vec2 q){ return pow(texture2D(tVid,q).rgb,vec3(1./2.2)); }
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
       vec3 s=pow(aces(texture2D(tScene,vUv).rgb*1.05),vec3(1./2.2));
       vec4 u=texture2D(tUI,vUv);
       vec3 c=mix(s,u.rgb,u.a);
-      // section sweep: a phosphor scan line crosses the screen; behind it the new section, washed in its colour
-      float band=0.;
-      if(wipe>=0.){
-        float y=wdir>0.?vUv.y:1.-vUv.y;                      // forward sweeps bottom-to-top, back sweeps top-to-bottom
-        float e=wipe*1.12-.06, dd=y-e;                       // signed distance from the scan line
-        vec3 s2=pow(aces(texture2D(tScene2,vUv).rgb*1.05),vec3(1./2.2));
-        vec3 n=mix(s2,u.rgb,u.a);
-        float m=smoothstep(.012,-.012,dd);                   // 1 behind the line (new), 0 ahead (old)
-        vec3 tc=mix(tintA,tintB,smoothstep(-.25,.08,-dd));   // colour drifts from old to new across the line
-        vec3 old=c+tintA*.10*smoothstep(.3,0.,dd)*step(0.,dd);   // old side glows its own colour as the line nears
-        vec3 nw=n*mix(vec3(1.),tintB*1.6+.25,.55*exp(dd*9.)*(1.-step(0.,dd))); // fresh phosphor tinted in the new colour, fading in
-        c=mix(old,nw,m);
-        c+=mix(tintA*.05,tintB*.09*(.5+.5*exp(dd*3.)),m);  // each side carries a faint wash of its own colour
-        band=exp(-dd*dd*2600.);
-        c+=tc*band*1.1+tc*exp(-abs(dd)*28.)*.25;             // the bright scan line and its halo
-      }
       // project player, drawn here at full resolution (the 2D layer is low-res pixels)
       vec2 vs=vRect.zw-vRect.xy, q=(vUv-vRect.xy)/vs;
       if(vAmt>0.&&q.x>0.&&q.x<1.&&q.y>0.&&q.y<1.) c=mix(c,vid(q),vAmt);
@@ -288,10 +271,9 @@ const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact', 'void']
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
 let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0;
 
-const TINT = { boot: '#6dff9c', hero: '#ff9a4d', work: '#3fa2ff', project: '#7fd6ff', about: '#5dff8f', interlude: '#5dff8f', trick: '#7dffb0', contact: '#5dff8f', void: '#ff5a4a' };
 function go(to, opts = {}) {
   if (trans || swap || to === cur || !sections[to]) return;
-  trans = { from: cur, to, t: 0, dur: opts.dur || (REDUCED ? 0.5 : 1.4), dir: order.indexOf(to) >= order.indexOf(cur) ? 1 : -1 };
+  trans = { from: cur, to, t: 0, dur: opts.dur || (REDUCED ? 0.5 : 1.25), dir: order.indexOf(to) >= order.indexOf(cur) ? 1 : -1 };
   sections[to].enter?.(trans);
 }
 function step(dir) { const i = order.indexOf(cur); if (i < 0) return; const j = i + dir; if (j >= 0 && j < order.length) go(order[j]); }
@@ -318,7 +300,8 @@ function makeRain() {
       drops.forEach((d, c) => { d.y += d.v * dt; if (d.y - d.len > rows) { d.y = -Math.random() * 10; d.v = 9 + Math.random() * 22; d.len = 8 + ((Math.random() * 22) | 0); } });
       for (let i = 0; i < cols * 0.6; i++) grid[(Math.random() * cols) | 0][(Math.random() * rows) | 0] = rg();
     },
-    draw(alpha = 1, skip = null) {
+    // colorOf(c) -> [r,g,b] 0-255 for column c; without it the rain is the classic green
+    draw(alpha = 1, skip = null, colorOf = null) {
       if (!cols) return;
       ctx.save(); ctx.font = `700 ${cw}px ${MONO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       for (let c = 0; c < cols; c++) {
@@ -328,7 +311,9 @@ function makeRain() {
           if (skip && skip(c, r)) continue;
           const f = 1 - k / d.len;
           ctx.globalAlpha = alpha * (k === 0 ? 1 : f * 0.85);
-          ctx.fillStyle = k === 0 ? '#eafff0' : k < 3 ? '#9dffb8' : f > 0.5 ? '#3dff7a' : '#1f9e47';
+          if (colorOf) { const [cr, cg, cb] = colorOf(c), m = k === 0 ? 0.75 : k < 3 ? 0.35 : 0, dk = f > 0.5 ? 1 : 0.55;
+            ctx.fillStyle = `rgb(${(cr + (255 - cr) * m) * dk | 0},${(cg + (255 - cg) * m) * dk | 0},${(cb + (255 - cb) * m) * dk | 0})`; }
+          else ctx.fillStyle = k === 0 ? '#eafff0' : k < 3 ? '#9dffb8' : f > 0.5 ? '#3dff7a' : '#1f9e47';
           ctx.fillText(grid[c][r], c * cw + cw / 2, r * cw);
         }
       }
@@ -337,6 +322,9 @@ function makeRain() {
   };
 }
 const transRain = makeRain();
+// each section's phosphor colour; the transition rain turns from one to the next, column by column
+const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
+const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
 
 // ---------------- BOOT: Matrix-style loader. Typed lines, then digital rain that
 // locks into the name once everything has loaded, then the CRT switches channel.
@@ -1265,7 +1253,7 @@ function resize() {
   CSSPX = dpr / PIX;
   W = Math.floor(DW / PIX); H = Math.floor(DH / PIX); PORTRAIT = W / H < 0.85; S = PORTRAIT ? Math.min(H / 1080, W / 700) : H / 1080;
   renderer.setSize(DW, DH, false);
-  rtScene.setSize(DW, DH); rtScene2.setSize(DW, DH); rtA.setSize(DW, DH); rtB.setSize(DW, DH);
+  rtScene.setSize(DW, DH); rtA.setSize(DW, DH); rtB.setSize(DW, DH);
   ui.width = W; ui.height = H; uiTex.dispose(); uiTex = makeUITex(); composeMat.uniforms.tUI.value = uiTex; crtMat.uniforms.tUI.value = uiTex;
   crtMat.uniforms.res.value.set(DW, DH); crtMat.uniforms.dev.value.set(DW, DH); crtMat.uniforms.pix.value = PIX;
   dotCache.clear();
@@ -1334,7 +1322,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ cur, trans: !!trans, k: trans ? trans.t : -1, wipe: composeMat.uniforms.wipe.value, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ cur, trans: !!trans, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
@@ -1365,10 +1353,9 @@ function frame(manual) {
   if (trans) {
     trans.t += dt / trans.dur;
     const k = Math.min(1, trans.t);
-    if (REDUCED) { if (k < 0.5) { active = trans.from; tout = k * 2; uiA = 1 - ease(tout); } else { active = trans.to; tin = (k - 0.5) * 2; uiA = ease(tin); } }
-    else { active = k < 0.5 ? trans.from : trans.to; }    // the scan-line sweep (below) does the change; nothing fades to black
-    flashV = Math.max(flashV, 0.08 * Math.exp(-Math.pow((k - 0.5) / 0.08, 2)));
-    decay = REDUCED ? 0 : 0.6;
+    if (k < 0.5) { active = trans.from; tout = k * 2; uiA = 1 - ease(tout); } else { active = trans.to; tin = (k - 0.5) * 2; uiA = ease(tin); }
+    flashV = Math.max(flashV, 0.22 * Math.exp(-Math.pow((k - 0.5) / 0.06, 2)));
+    decay = REDUCED ? 0 : 0.88;
     lastVel = 1;
     if (trans.t >= 1) { cur = trans.to; trans = null; }
   }
@@ -1380,36 +1367,18 @@ function frame(manual) {
   lastVel *= Math.exp(-dt * 3);
   if (!trans) decay = Math.max(decay, REDUCED ? 0 : 0.2 + lastVel * 0.45);
 
-  // sweep window: the middle 50% of a section change shows both sections, split by a moving scan line
-  const sw = trans && !REDUCED ? clamp01((Math.min(1, trans.t) - 0.12) / 0.76) : -1, sweeping = sw > 0 && sw < 1;
-  const U2 = composeMat.uniforms;
-  const sm = (x) => x * x * (3 - 2 * x);   // gentle in/out, steady through the middle so the colour change reads
-  U2.wipe.value = sweeping ? sm(sw) : -1;
-  let sec = sections[active];
+  const sec = sections[active];
+  sec.update(dt, { tin, tout });
+  renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear();
+  renderer.render(sec.scene, sec.camera);
+
   ctx.clearRect(0, 0, W, H);
-  U2.vAmt.value = 0; U2.lAmt.value = 0;
-  if (sweeping) {
-    const A = sections[trans.from], B = sections[trans.to], e = sm(sw), line = (1 - (e * 1.12 - 0.06)) * H;   // UI y of the scan line (forward)
-    U2.wdir.value = trans.dir; U2.tintA.value.set(TINT[trans.from] || '#6dff9c'); U2.tintB.value.set(TINT[trans.to] || '#6dff9c');
-    A.update(dt, { tin: 1, tout: 0.3 * e }); B.update(dt, { tin: 0.8 + 0.2 * e, tout: 0 });
-    renderer.setClearColor(0x000000, 1);
-    renderer.setRenderTarget(rtScene); renderer.clear(); renderer.render(A.scene, A.camera);
-    renderer.setRenderTarget(rtScene2); renderer.clear(); renderer.render(B.scene, B.camera);
-    // each section's interface stays on its own side of the line
-    const ly = trans.dir > 0 ? line : H - line;
-    ctx.save(); ctx.beginPath(); trans.dir > 0 ? ctx.rect(0, 0, W, ly) : ctx.rect(0, ly, W, H - ly); ctx.clip(); A.drawUI(1); ctx.restore();
-    regions = [];
-    ctx.save(); ctx.beginPath(); trans.dir > 0 ? ctx.rect(0, ly, W, H - ly) : ctx.rect(0, 0, W, ly); ctx.clip(); B.drawUI(1); ctx.restore();
-    sec = B; active = trans.to;
-  } else {
-    sec.update(dt, { tin, tout });
-    renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear();
-    renderer.render(sec.scene, sec.camera);
-    sec.drawUI(uiA);
-  }
+  composeMat.uniforms.vAmt.value = 0; composeMat.uniforms.lAmt.value = 0;
+  sec.drawUI(uiA);
   if (active !== 'boot') drawChrome(trans || swap ? uiA : 1);
   // section changes pass through a burst of digital rain
-  if (trans && !REDUCED) { const k = Math.min(1, trans.t); transRain.update(dt * 2.2); transRain.draw(0.45 * Math.exp(-Math.pow((k - 0.5) / 0.12, 2))); }
+  if (trans && !REDUCED) { const k = Math.min(1, trans.t); transRain.update(dt * 2.2); const A = TINT[trans.from] || TINT.boot, B = TINT[trans.to] || TINT.boot;
+    transRain.draw(0.95 * Math.exp(-Math.pow((k - 0.5) / 0.16, 2)), null, (c) => { const u = clamp01((k - 0.3 - colHash(c) * 0.3) / 0.12); return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, A[2] + (B[2] - A[2]) * u]; }); }
   uiTex.needsUpdate = true;
 
   flashV *= Math.exp(-dt * 7);
