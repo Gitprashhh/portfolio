@@ -718,7 +718,10 @@ sections.project = (() => {
       }
       text('▶ PLAYBACK  ' + String(this.i + 1).padStart(2, '0') + '/' + String(PROJECTS.length).padStart(2, '0'), mx, my - 22 * S, { size: 18, color: DIM });
       { // clean, full-size copy of the video outside the CRT
-        font(15); const ow = ctx.measureText('⤢ VIEW ORIGINAL').width + 28 * S, oh = Math.max(34 * S, 40 * CSSPX), side = ow > mw * 0.6, ox = side ? mx + mw + 22 * S : mx + mw + 8 * S - ow, oy = side ? my : my - 16 * S - oh, ho = hoverIn(ox, oy, ow, oh);
+        font(15); const ow = ctx.measureText('⤢ VIEW ORIGINAL').width + 28 * S, oh = Math.max(34 * S, 40 * CSSPX), lbw = (font(18), ctx.measureText('▶ PLAYBACK  00/00').width), side = (font(15), lbw + ow + 30 * S > mw + 8 * S),
+          // narrow frame: phones put it beside the frame (text is below); wide screens put it on the label row above the text column
+          ox = side ? (PORTRAIT ? mx + mw + 22 * S : mx + mw + W * 0.05) : mx + mw + 8 * S - ow,
+          oy = side && PORTRAIT ? my : my - 16 * S - oh, ho = hoverIn(ox, oy, ow, oh);
         ctx.fillStyle = ho ? 'rgba(166,235,255,.18)' : 'rgba(0,8,12,.7)'; ctx.fillRect(ox, oy, ow, oh);
         box(ox, oy, ow, oh, { color: ho ? '#fff' : AMBER });
         text('⤢ VIEW ORIGINAL', ox + ow / 2, oy + oh * 0.66, { size: 15, align: 'center', color: ho ? '#fff' : AMBER });
@@ -726,7 +729,7 @@ sections.project = (() => {
       }
       const tx = PORTRAIT ? mx : narrow ? (p.portrait ? mx + mw + W * 0.05 : mx) : mx + mw + W * 0.05;
       const tw = W * 0.94 - tx;
-      let y = PORTRAIT ? my + mhh + 90 * S : narrow ? (p.portrait ? my + 40 * S : my + mhh + 80 * S) : H * 0.2;
+      let y = PORTRAIT ? my + mhh + 90 * S : narrow ? (p.portrait ? my + 80 * S : my + mhh + 80 * S) : Math.max(H * 0.2, my + 70 * S);
       const fs = narrow ? 19 : 21, lh = (narrow ? 30 : 34) * S;
       y = wrap(p.title, tx, y, tw, 64 * S, { size: narrow ? 60 : 74, kind: 'bs', color: '#eaf9ff', glow: 24 }) - 20 * S;
       y = wrap(p.cat, tx, y, tw, 30 * S, { size: 20, color: GREEN });
@@ -767,18 +770,28 @@ sections.about = (() => {
   const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.3; scene.background = new THREE.Color(0x010304);
   const camera = persp(38); camera.position.set(0, 0.2, 5.4);
   // the portrait is a hologram: a point cloud of Prashant projected out of an emitter
-  const holo = O.makeHologram({ height: 2.05, color: 0x5ff6ff, step: MOBILE ? 2 : 1 }); scene.add(holo.group);
+  const holo = O.makeHologram({ height: 2.05, color: 0x5ff6ff, step: 1 }); scene.add(holo.group);
   const grid = O.makeGridFloor({ color: 0x5dff9a, y: -1.25, size: 0.5, fade: 7, opacity: 0.4 }); scene.add(grid);
   const dust = O.makeDust(160, 7, 0x8dffb4); scene.add(dust.points);
   const key = new THREE.DirectionalLight(0xe6fff0, 1.4); key.position.set(-3, 3, 4); scene.add(key);
   const glow = new THREE.PointLight(0x5ff6ff, 4, 4, 1.6); glow.position.set(0, -0.6, 0.6); scene.add(glow);
   let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(), hit = new THREE.Vector3(), tmpV = new THREE.Vector3();
+  // phone layout: the bust fills the band from just under the header down to where the text starts
+  const PH = { scale: 1, base: 0.3, textY: 0.53 };
+  const solvePH = () => {
+    const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 8, toY = (f) => 0.2 + (0.5 - f) * 2 * halfH;
+    PH.textY = H / W > 2 ? 0.55 : 0.53;                              // tall phones get more room up top
+    const top = 0.1, bottom = PH.textY - 0.075;                       // leave a line for the hint
+    PH.scale = Math.min((toY(top) - toY(bottom)) / 2.05, (halfH * 2 * W / H) * 0.78 / 1.8);  // never wider than ~78% of the screen
+    PH.base = toY(bottom) + 0.08;
+  };
   const rescan = () => { t0 = time - 0.2; holo.uniforms.glitch.value = 1; };
   return {
     scene, camera,
     enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; },
     update(dt, { tin, tout }) { grid.material.uniforms.time.value = time * 0.5; dust.update(dt, time);
+      if (PORTRAIT) solvePH();
       if (!built && meImg.complete && meImg.naturalWidth) { holo.build(meImg); built = true; }
       holo.update(dt, time);
       holo.uniforms.build.value = clamp01((time - t0) / 2.4);
@@ -788,7 +801,7 @@ sections.about = (() => {
       if (!drag) { spinV *= Math.exp(-dt * 2); spin += spinV * dt; spin = lerp(spin, Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18, 1 - Math.exp(-dt * 1.2)); }
       spin = Math.max(-0.45, Math.min(0.45, spin));
       const g = holo.group; g.rotation.y = spin; g.rotation.x = Math.sin(time * 0.3) * 0.06 - pointer.ndc.y * 0.08;
-      if (PORTRAIT) { g.position.set(0, 0.35 + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(0.62); }
+      if (PORTRAIT) { const k = PH.scale; g.position.set(0, PH.base + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(k); }
       else { g.position.set(W / H < 1.35 ? 1.0 : 1.35, -1.05 + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(1); }
       camera.position.y = 0.2 + (1 - ease(tin)) * -1.2; camera.position.z = PORTRAIT ? 8 : 5.4;
       camera.lookAt(PORTRAIT ? 0 : 0.3, 0, 0);
@@ -806,7 +819,7 @@ sections.about = (() => {
     },
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
-      const x = W * 0.08; let y = PORTRAIT ? H * 0.5 : H * 0.24;
+      const x = W * 0.08; let y = PORTRAIT ? PH.textY * H : H * 0.24;
       text('C:\\> whoami', x, y, { size: 22, color: GREEN }); y += (PORTRAIT ? 110 : 138) * S;
       text('PRASHANT', x, y, { size: 132, kind: 'bs', color: GREEN, glow: 26, fit: W * 0.84 }); y += 118 * S;
       text('SAWALE', x, y, { size: 132, kind: 'bs', color: GREEN, glow: 26, fit: W * 0.84 }); y += 66 * S;
@@ -823,7 +836,7 @@ sections.about = (() => {
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
       const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
-      text(hint, PORTRAIT ? W / 2 : W * 0.94, PORTRAIT ? H * 0.45 : H * 0.18, { size: 16, color: 'rgba(95,246,255,.75)', align: PORTRAIT ? 'center' : 'right', fit: W * 0.9 });
+      text(hint, PORTRAIT ? W / 2 : W * 0.94, PORTRAIT ? (PH.textY - 0.035) * H : H * 0.18, { size: 16, color: 'rgba(95,246,255,.75)', align: PORTRAIT ? 'center' : 'right', fit: W * 0.9 });
       ctx.restore();
     },
     onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
