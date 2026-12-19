@@ -143,6 +143,29 @@ function video(id, src) {
   if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback(mark); else v.addEventListener('playing', mark, { once: true });
   return vids[id];
 }
+// ---------------- "View original": plain HTML player over the canvas, so the footage shows clean
+let origOpen = false;
+const orig = (() => {
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:50;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;font:600 14px/1.2 monospace;color:#cfe8f2';
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:14px 18px;gap:12px;background:linear-gradient(#000c,#0000)';
+  const title = document.createElement('div'); title.style.cssText = 'letter-spacing:.08em;text-transform:uppercase;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  const back = document.createElement('button'); back.textContent = '✕  BACK TO CRT';
+  back.style.cssText = 'font:700 14px monospace;letter-spacing:.08em;color:#ffb347;background:#000a;border:2px solid #ffb347;padding:10px 16px;cursor:pointer;min-height:44px';
+  const vid = document.createElement('video'); vid.controls = true; vid.playsInline = true; vid.loop = true; vid.setAttribute('playsinline', '');
+  vid.style.cssText = 'max-width:100vw;max-height:calc(100vh - 80px);margin-top:40px;background:#000;outline:none';
+  bar.append(title, back); wrap.append(bar, vid); document.body.append(wrap);
+  back.onclick = () => closeOriginal();
+  return { wrap, title, vid };
+})();
+function openOriginal(p, src) {
+  orig.title.textContent = p.title + '  ·  original';
+  orig.vid.src = src.currentSrc || src.src; orig.vid.currentTime = src.currentTime || 0; orig.vid.muted = false;
+  orig.wrap.style.display = 'flex'; origOpen = true; src.pause();
+  orig.vid.play().catch(() => { orig.vid.muted = true; orig.vid.play().catch(() => {}); });
+}
+function closeOriginal() { orig.vid.pause(); orig.vid.removeAttribute('src'); orig.vid.load(); orig.wrap.style.display = 'none'; origOpen = false; }
 const texLoader = new THREE.TextureLoader();
 function image(src) { total++; const t = texLoader.load(src, tick, undefined, tick); t.colorSpace = THREE.SRGBColorSpace; return t; }
 const heroVid = video('hero', 'media/hero_reel.mp4');
@@ -657,8 +680,8 @@ sections.project = (() => {
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x020409);
   const camera = persp();
   return {
-    scene, camera, i: 0,
-    update() { const v = vids[PROJECTS[this.i].id].v; playAll([v]); },
+    scene, camera, i: 0, fit: 1, fitKey: '',
+    update() { if (origOpen) return; const v = vids[PROJECTS[this.i].id].v; playAll([v]); },
     drawUI(a) {
       const p = PROJECTS[this.i], v = vids[p.id].v, n = PROJECTS[(this.i + 1) % PROJECTS.length];
       ctx.save(); ctx.globalAlpha = a;
@@ -666,8 +689,10 @@ sections.project = (() => {
       // wide screens: media left, text right. Narrow screens: media on top, text below.
       const narrow = W / H < 1.35;
       const mx = W * 0.06, my = H * 0.13;
+      // fit: shrinks the player a little each frame while the text below would hit the next-project bar
+      const key = this.i + ':' + W + 'x' + H; if (key !== this.fitKey) { this.fitKey = key; this.fit = 1; }
       let mw, mhh;
-      if (narrow) { mhh = H * (p.portrait ? (PORTRAIT ? 0.34 : 0.4) : 0.34); mw = p.portrait ? mhh * 9 / 16 : Math.min(W * 0.88, mhh * 16 / 9); mhh = p.portrait ? mhh : mw * 9 / 16; }
+      if (narrow) { mhh = H * (p.portrait ? (PORTRAIT ? 0.34 : 0.4) : 0.34) * this.fit; mw = p.portrait ? mhh * 9 / 16 : Math.min(W * 0.88, mhh * 16 / 9); mhh = p.portrait ? mhh : mw * 9 / 16; }
       else if (p.portrait) { mhh = H * 0.7; mw = mhh * 9 / 16; }
       else { mw = Math.min(W * 0.6, H * 0.68 * 16 / 9); mhh = mw * 9 / 16; }
       ctx.fillStyle = '#000'; ctx.fillRect(mx, my, mw, mhh);
@@ -692,6 +717,13 @@ sections.project = (() => {
         text('ENHANCE  ' + String(cx).padStart(3, '0') + '-' + String(cy).padStart(3, '0') + '   x' + Z.toFixed(1), lx, ly - 8 * S, { size: 14, color: AMBER });
       }
       text('▶ PLAYBACK  ' + String(this.i + 1).padStart(2, '0') + '/' + String(PROJECTS.length).padStart(2, '0'), mx, my - 22 * S, { size: 18, color: DIM });
+      { // clean, full-size copy of the video outside the CRT
+        font(15); const ow = ctx.measureText('⤢ VIEW ORIGINAL').width + 28 * S, oh = Math.max(34 * S, 40 * CSSPX), side = ow > mw * 0.6, ox = side ? mx + mw + 22 * S : mx + mw + 8 * S - ow, oy = side ? my : my - 16 * S - oh, ho = hoverIn(ox, oy, ow, oh);
+        ctx.fillStyle = ho ? 'rgba(166,235,255,.18)' : 'rgba(0,8,12,.7)'; ctx.fillRect(ox, oy, ow, oh);
+        box(ox, oy, ow, oh, { color: ho ? '#fff' : AMBER });
+        text('⤢ VIEW ORIGINAL', ox + ow / 2, oy + oh * 0.66, { size: 15, align: 'center', color: ho ? '#fff' : AMBER });
+        region(ox, oy, ow, oh, () => openOriginal(p, v), 'view-original');
+      }
       const tx = PORTRAIT ? mx : narrow ? (p.portrait ? mx + mw + W * 0.05 : mx) : mx + mw + W * 0.05;
       const tw = W * 0.94 - tx;
       let y = PORTRAIT ? my + mhh + 90 * S : narrow ? (p.portrait ? my + 40 * S : my + mhh + 80 * S) : H * 0.2;
@@ -709,9 +741,10 @@ sections.project = (() => {
       text('C:\\> role', rx, y2, { size: 17, color: GREEN }); y2 += 30 * S;
       y2 = wrap(p.role, rx, y2, rw, lh, { size: fs, color: CYAN }) + 12 * S;
       text('C:\\> tools', rx, y2, { size: 17, color: GREEN }); y2 += 30 * S;
-      wrap(p.tools, rx, y2, rw, lh, { size: fs, color: CYAN });
+      y2 = wrap(p.tools, rx, y2, rw, lh, { size: fs, color: CYAN });
       // next project block
-      const by = H * 0.84;
+      const by = H * 0.84, bottom = Math.max(y, y2) - lh * 0.4;
+      if (bottom > by - 56 * S && this.fit > 0.55) this.fit -= 0.05;
       ctx.save(); ctx.fillStyle = 'rgba(166,235,255,.25)'; ctx.fillRect(W * 0.06, by - 40 * S, W * 0.88, 1.5 * S); ctx.restore();
       text('NEXT PROJECT', W * 0.06, by, { size: 16, color: DIM });
       text(n.title, W * 0.06, by + 52 * S, { size: 56, kind: 'bs', color: '#eaf9ff', fit: W * 0.9 });
@@ -790,7 +823,7 @@ sections.about = (() => {
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
       const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
-      text(hint, PORTRAIT ? W / 2 : (anchor ? anchor[0] - 20 * S : W * 0.66), PORTRAIT ? H * 0.45 : H * 0.8, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
+      text(hint, PORTRAIT ? W / 2 : W * 0.94, PORTRAIT ? H * 0.45 : H * 0.18, { size: 16, color: 'rgba(95,246,255,.75)', align: PORTRAIT ? 'center' : 'right', fit: W * 0.9 });
       ctx.restore();
     },
     onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
@@ -1239,6 +1272,7 @@ canvas.addEventListener('pointerup', (e) => {
 });
 let wheelAcc = 0, wheelLock = 0, wheelLast = 0, wheelQuiet = false;
 addEventListener('wheel', (e) => {
+  if (origOpen) return;
   e.preventDefault();
   const now = performance.now(), gap = now - wheelLast; wheelLast = now;
   if (cur === 'boot') { sections.boot.skip(); wheelQuiet = true; return; }
@@ -1252,6 +1286,7 @@ addEventListener('wheel', (e) => {
   wheelLock = performance.now() + 900; wheelQuiet = true; step(dir);
 }, { passive: false });
 addEventListener('keydown', (e) => {
+  if (origOpen) { if (e.key === 'Escape') closeOriginal(); return; }
   if (cur === 'boot') { sections.boot.skip(); return; }
   if (trans || swap) return;
   const s = sections[cur];
