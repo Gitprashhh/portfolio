@@ -734,7 +734,22 @@ sections.project = (() => {
         text('ENHANCE  ' + String(cx).padStart(3, '0') + '-' + String(cy).padStart(3, '0') + '   x' + Z.toFixed(1), lx, ly - 8 * S, { size: 14, color: AMBER });
       }
       text('▶ PLAYBACK  ' + String(this.i + 1).padStart(2, '0') + '/' + String(PROJECTS.length).padStart(2, '0'), mx, my - 22 * S, { size: 18, color: DIM });
-      { // clean, full-size copy of the video outside the CRT
+      let origH = 0;   // phones: space taken by the full-width button under the player
+      if (PORTRAIT) { // phones: a thumb-sized, full-width button right under the player
+        // vertical videos leave room beside the player: a tall button there keeps the player big; wide videos get one underneath
+        const beside = mw < W * 0.55;
+        const ox = beside ? mx + mw + 22 * S : mx, ow = beside ? W * 0.94 - ox : W * 0.88;
+        const oh = beside ? Math.min(mhh, Math.max(150 * S, 130 * CSSPX)) : Math.max(54 * S, 52 * CSSPX), oy = beside ? my + mhh / 2 - oh / 2 : my + mhh + 18 * S;
+        ctx.save(); ctx.globalAlpha *= 0.85 + 0.15 * Math.sin(time * 3); ctx.fillStyle = 'rgba(255,179,71,.14)'; ctx.fillRect(ox, oy, ow, oh); ctx.restore();
+        box(ox, oy, ow, oh, { color: AMBER, lw: 2 });
+        if (beside) {
+          text('⤢', ox + ow / 2, oy + oh * 0.36, { size: 34, align: 'center', color: AMBER, glow: 12 });
+          text('VIEW ORIGINAL', ox + ow / 2, oy + oh * 0.62, { size: 22, align: 'center', color: AMBER, glow: 12, fit: ow * 0.86 });
+          text('no CRT · full size', ox + ow / 2, oy + oh * 0.8, { size: 14, align: 'center', color: DIM, fit: ow * 0.86 });
+        } else text('⤢  VIEW ORIGINAL  (NO CRT)', ox + ow / 2, oy + oh / 2 + 8 * S, { size: 22, align: 'center', color: AMBER, glow: 12, fit: ow * 0.9 });
+        region(ox - 8 * S, oy - 8 * S, ow + 16 * S, oh + 16 * S, () => openOriginal(p, v), 'view-original');
+        origH = beside ? 0 : oh + 18 * S;
+      } else { // clean, full-size copy of the video outside the CRT
         font(15); const ow = ctx.measureText('⤢ VIEW ORIGINAL').width + 28 * S, oh = Math.max(34 * S, 40 * CSSPX), lbw = (font(18), ctx.measureText('▶ PLAYBACK  00/00').width), side = (font(15), lbw + ow + 30 * S > mw + 8 * S),
           // narrow frame: phones put it beside the frame (text is below); wide screens put it on the label row above the text column
           ox = side ? (PORTRAIT ? mx + mw + 22 * S : mx + mw + W * 0.05) : mx + mw + 8 * S - ow,
@@ -746,7 +761,7 @@ sections.project = (() => {
       }
       const tx = PORTRAIT ? mx : narrow ? (p.portrait ? mx + mw + W * 0.05 : mx) : mx + mw + W * 0.05;
       const tw = W * 0.94 - tx;
-      let y = PORTRAIT ? my + mhh + 90 * S : narrow ? (p.portrait ? my + 80 * S : my + mhh + 80 * S) : Math.max(H * 0.2, my + 70 * S);
+      let y = PORTRAIT ? my + mhh + origH + (origH ? 66 : 80) * S : narrow ? (p.portrait ? my + 80 * S : my + mhh + 80 * S) : Math.max(H * 0.2, my + 70 * S);
       const fs = narrow ? 19 : 21, lh = (narrow ? 30 : 34) * S;
       y = wrap(p.title, tx, y, tw, 64 * S, { size: narrow ? 60 : 74, kind: 'bs', color: '#eaf9ff', glow: 24 }) - 20 * S;
       y = wrap(p.cat, tx, y, tw, 30 * S, { size: 20, color: GREEN });
@@ -767,7 +782,7 @@ sections.project = (() => {
       if (bottom > by - 56 * S && this.fit > 0.55) this.fit -= 0.05;
       ctx.save(); ctx.fillStyle = 'rgba(166,235,255,.25)'; ctx.fillRect(W * 0.06, by - 40 * S, W * 0.88, 1.5 * S); ctx.restore();
       text('NEXT PROJECT', W * 0.06, by, { size: 16, color: DIM });
-      text(n.title, W * 0.06, by + 52 * S, { size: 56, kind: 'bs', color: '#eaf9ff', fit: W * 0.9 });
+      text(n.title, W * 0.06, by + 52 * S, { size: 56, kind: 'bs', color: '#eaf9ff', fit: PORTRAIT ? W * 0.56 : W * 0.6 });   // leaves room for 'Continue →'
       link('Continue →', W * 0.94, by + 44 * S, () => { sections.work.setIdx((this.i + 1) % PROJECTS.length); this.i = (this.i + 1) % PROJECTS.length; flashV = 0.35; }, { size: 26, align: 'right', color: GREEN });
       // close
       const cs = 46 * S, cx = W * 0.94 - cs, cy = H * 0.06;
