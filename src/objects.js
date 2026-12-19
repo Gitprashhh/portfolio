@@ -166,8 +166,9 @@ export function makeFloppy() {
       c.fillStyle = '#fff'; c.font = `bold 26px ${MONO}`; c.fillText('PRASH-OS   1.44 MB   HD', 24, 32);
       c.fillStyle = '#1b1b22'; c.font = `bold 50px ${MONO}`; c.fillText('PRASHANT_SAWALE', 30, 108);
       c.font = `bold 44px ${MONO}`; c.fillText('.REEL  (2026)', 30, 166);
-      c.fillStyle = '#c43a2e'; c.font = `italic bold 38px ${MONO}`;
-      c.fillText('motion · 3D · explainers', 30, 282); c.fillText('click to say hi →', 30, 400);
+      c.fillStyle = '#1b1b22'; c.font = `bold 30px ${MONO}`; c.fillText('WRITE TO:', 30, 274);
+      c.font = `bold 33px ${MONO}`; c.fillText('prashantsawale81@gmail.com', 30, 330);
+      c.fillStyle = '#c43a2e'; c.font = `italic bold 40px ${MONO}`; c.fillText('✉ tap to email me →', 30, 446);
     }),
   }));
   label.position.set(0, -0.19, 0.0235); g.add(label);
@@ -545,4 +546,115 @@ export function makeRainFX(n = 1400, box = [14, 9, 10]) {
       geo.attributes.position.needsUpdate = true;
     },
   };
+}
+
+// ---------------- HOLOGRAM: a point-cloud bust projected up from an emitter (About section)
+// Built from media/me_holo.png: R = brightness, G = depth (Depth Anything V2), B = edges, A = mask.
+export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
+  const group = new THREE.Group();
+  const uniforms = {
+    time: { value: 0 }, build: { value: 0 }, glitch: { value: 0 }, alpha: { value: 1 },
+    ptr: { value: new THREE.Vector3(99, 99, 99) }, ptrAmt: { value: 0 }, col: { value: new THREE.Color(color) }, px: { value: 2 },
+    height: { value: height },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      attribute float aB, aE, aR; uniform float time, build, glitch, ptrAmt, px, height; uniform vec3 ptr;
+      varying float vB, vE, vA, vScan;
+      float h1(float n){ return fract(sin(n)*43758.5453); }
+      void main(){
+        vec3 p = position; float yN = p.y / height;
+        // assemble bottom-up: each point flies up out of the emitter into place
+        float k = clamp((build*1.3 - yN - aR*0.2) / 0.22, 0., 1.); k = k*k*(3.-2.*k);
+        vec3 start = vec3((aR-.5)*0.7, -0.05, (h1(aR*91.)-.5)*0.7);
+        p = mix(start, p, k);
+        // horizontal slice glitch
+        float band = floor(yN*26. + floor(time*8.));
+        float g = step(0.95 - glitch*0.6, h1(band*12.9898));
+        p.x += g * (h1(band*78.233)-.5) * 0.14 * (0.35+glitch);
+        // the pointer pushes points away
+        vec2 d = p.xy - ptr.xy; float dl = length(d);
+        float push = ptrAmt * smoothstep(0.42, 0., dl);
+        p.xy += normalize(d + 1e-4) * push * 0.22; p.z += push * 0.18;
+        p += (vec3(h1(aR*13.), h1(aR*17.), h1(aR*23.)) - .5) * 0.006 * sin(time*3. + aR*40.);
+        vec4 mv = modelViewMatrix * vec4(p, 1.);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = px * (0.55 + aB*0.5 + aE*0.35) * (5.4 / -mv.z);
+        vScan = smoothstep(0.035, 0., abs(yN - fract(time*0.32)));
+        vB = aB; vE = aE; vA = k;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 col; uniform float time, alpha; varying float vB, vE, vA, vScan;
+      void main(){
+        vec2 c = gl_PointCoord - .5; float r = dot(c, c); if (r > .25) discard;
+        float soft = smoothstep(.25, .02, r);
+        float flick = .92 + .08*sin(time*47.) ;
+        float lum = pow(vB, 1.7);
+        vec3 c1 = col*(0.05 + lum*0.85) + vec3(.75,1.,1.)*(lum*lum*0.35 + vE*0.35 + vScan*0.8);
+        gl_FragColor = vec4(c1 * soft * flick * vA * alpha * 0.8, 1.);
+      }`,
+  });
+  const points = new THREE.Points(new THREE.BufferGeometry(), mat);
+  points.frustumCulled = false;
+  group.add(points);
+
+  // emitter: glowing disc with tick rings, and a soft cone of light up to the bust
+  const ec = document.createElement('canvas'); ec.width = ec.height = 512;
+  const x = ec.getContext('2d'); x.translate(256, 256); x.strokeStyle = '#8ff8ff';
+  [[250, 3], [214, 1.5], [150, 2], [96, 1]].forEach(([r, w]) => { x.lineWidth = w; x.beginPath(); x.arc(0, 0, r, 0, 7); x.stroke(); });
+  for (let i = 0; i < 120; i++) { const a = i / 120 * Math.PI * 2, l = i % 10 ? 10 : 24; x.lineWidth = i % 10 ? 1.5 : 3; x.beginPath(); x.moveTo(Math.cos(a) * 230, Math.sin(a) * 230); x.lineTo(Math.cos(a) * (230 - l), Math.sin(a) * (230 - l)); x.stroke(); }
+  const g = x.createRadialGradient(0, 0, 0, 0, 0, 150); g.addColorStop(0, 'rgba(140,250,255,.55)'); g.addColorStop(1, 'rgba(140,250,255,0)'); x.fillStyle = g; x.fillRect(-256, -256, 512, 512);
+  const discTex = new THREE.CanvasTexture(ec); discTex.colorSpace = THREE.SRGBColorSpace;
+  const disc = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), new THREE.MeshBasicMaterial({ map: discTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, color }));
+  disc.rotation.x = -Math.PI / 2; disc.position.y = -0.04; group.add(disc);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.72, 0.09, 48), new THREE.MeshStandardMaterial({ color: 0x0d1418, metalness: 0.8, roughness: 0.35 }));
+  base.position.y = -0.1; group.add(base);
+  const coneU = { time: { value: 0 }, col: { value: new THREE.Color(color) }, alpha: { value: 1 } };
+  const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 0.5, height * 1.05, 48, 1, true), new THREE.ShaderMaterial({
+    uniforms: coneU, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: 'varying vec2 vUv; varying vec3 vN, vV; void main(){ vUv=uv; vec4 mv=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }',
+    fragmentShader: 'uniform vec3 col; uniform float time, alpha; varying vec2 vUv; varying vec3 vN, vV; void main(){ float f=1.-abs(dot(vN,vV)); float a=pow(1.-vUv.y,1.6)*.13*(.4+f) * (.85+.15*sin(vUv.x*60.+time*2.)); gl_FragColor=vec4(col*a*alpha,1.); }',
+  }));
+  cone.position.y = height * 0.5; group.add(cone);
+  // two thin orbit rings around the head
+  const rings = [0, 1].map((i) => {
+    const r = new THREE.Mesh(new THREE.TorusGeometry(0.95 + i * 0.14, 0.0035, 6, 120), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }));
+    r.position.y = height * (0.16 + i * 0.07); r.rotation.x = Math.PI / 2 + (i ? -0.25 : 0.2); group.add(r); return r;
+  });
+
+  function build(img) {
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const cx2 = c.getContext('2d'); cx2.drawImage(img, 0, 0);
+    const { data } = cx2.getImageData(0, 0, c.width, c.height), Wd = c.width, Hd = c.height, s = height / Hd;
+    const pos = [], aB = [], aE = [], aR = [];
+    for (let y = 0; y < Hd; y += step) {
+      let l = -1, r = -1;
+      for (let xx = 0; xx < Wd; xx++) if (data[(y * Wd + xx) * 4 + 3] > 128) { if (l < 0) l = xx; r = xx; }
+      if (l < 0) continue;
+      const mid = (l + r) / 2, hw = Math.max(1, (r - l) / 2);
+      for (let xx = l; xx <= r; xx += step) {
+        const i = (y * Wd + xx) * 4; if (data[i + 3] < 128) continue;
+        // R = brightness, G = depth from a depth model (1 = nearest), B = edges
+        const b = data[i] / 255, dep = data[i + 1] / 255, e = data[i + 2] / 255, u = (xx - mid) / hw;
+        const roll = Math.sqrt(Math.max(0, 1 - u * u));          // silhouette rolls away at the sides
+        const z = (dep - 0.45) * height * 0.2 + roll * hw * 0.22 * s;
+        pos.push((xx - Wd / 2) * s, (Hd - y) * s, z); aB.push(b); aE.push(e); aR.push(Math.random());
+      }
+    }
+    const geo = points.geometry;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('aB', new THREE.Float32BufferAttribute(aB, 1));
+    geo.setAttribute('aE', new THREE.Float32BufferAttribute(aE, 1));
+    geo.setAttribute('aR', new THREE.Float32BufferAttribute(aR, 1));
+    return pos.length / 3;
+  }
+  function update(dt, t) {
+    uniforms.time.value = t; coneU.time.value = t;
+    uniforms.glitch.value = Math.max(0, uniforms.glitch.value - dt * 1.5);
+    rings[0].rotation.z = t * 0.5; rings[1].rotation.z = -t * 0.35;
+    disc.rotation.z = t * 0.15;
+  }
+  function setAlpha(a) { uniforms.alpha.value = a; coneU.alpha.value = a; disc.material.opacity = a; rings.forEach((r) => (r.material.opacity = 0.45 * a)); }
+  return { group, points, uniforms, build, update, setAlpha };
 }
