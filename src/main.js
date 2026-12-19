@@ -1025,13 +1025,13 @@ sections.void = (() => {
   const stars = O.makeStars(900, 30); scene.add(stars);
   const CAPS = ['DO NOT PRESS', "SERIOUSLY. DON'T.", 'PRESS FOR CHAOS', 'EXPERIMENTAL. UNSTABLE.', 'TOTALLY SAFE BUTTON'];
   const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
-  const ENDS = ['panic', 'warp'];   // wormhole and singularity drawings are kept below but not used
+  const ENDS = ['panic'];   // the user's pick: kernel panic only (warp, wormhole and singularity drawings kept below, unused)
   const MSG = { warp: 'HYPERSPACE JUMP ENGAGED', panic: 'PRASH-OS KERNEL PANIC', wormhole: 'ENTERING WORMHOLE', singularity: 'SINGULARITY DETECTED' };
-  let state = 'idle', st = 0, end = 'warp', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null;
+  let state = 'idle', st = 0, end = 'panic', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null;
   let pts = [];
   const pick = () => {
     let last = ''; try { last = localStorage.getItem('ps_end') || ''; } catch (_) { /* private mode */ }
-    const opts = ENDS.filter((e) => e !== last), e = opts[(Math.random() * opts.length) | 0];
+    const opts = ENDS.length > 1 ? ENDS.filter((e) => e !== last) : ENDS, e = opts[(Math.random() * opts.length) | 0];
     try { localStorage.setItem('ps_end', e); } catch (_) { /* private mode */ }
     return e;
   };
