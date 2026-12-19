@@ -276,7 +276,7 @@ let wantPointer = false;
 
 // ------------------------------------------------------------------ sections
 const sections = {};
-const order = ['hero', 'work', 'tv', 'process', 'about', 'interlude', 'trick', 'contact', 'void'];
+const order = ['hero', 'work', 'process', 'about', 'interlude', 'trick', 'contact', 'void'];
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
 let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0, degaussV = 0;
 
@@ -336,7 +336,7 @@ function makeRain(cell = 15) {
 }
 const transRain = makeRain(12), transRain2 = makeRain(17);   // two layers of different glyph size = dense rain
 // each section's phosphor colour; the transition rain turns from one to the next, column by column
-const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], tv: [255, 179, 71], process: [127, 214, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
+const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], process: [127, 214, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
 const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
 
 // ---------------- BOOT: Matrix-style loader. Typed lines, then digital rain that
@@ -817,100 +817,6 @@ function hudButton(label, x, y, onClick, { size = 14, color = DIM, align = 'righ
   return w;
 }
 
-// ---------------- ON AIR: flip through the reel like TV channels
-const noiseFrames = [0, 1, 2].map(() => {
-  const c = document.createElement('canvas'); c.width = 240; c.height = 150; const x = c.getContext('2d'), im = x.createImageData(240, 150);
-  for (let i = 0; i < im.data.length; i += 4) { const v = Math.random() * 255 | 0; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
-  x.putImageData(im, 0, 0); return c;
-});
-sections.tv = (() => {
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x030305);
-  const camera = persp();
-  let ch = 0, stat = 0, osd = 0, idle = 0, auto = true, drag = null;
-  const setCh = (n, manual = true) => {
-    const k = ((n % PROJECTS.length) + PROJECTS.length) % PROJECTS.length; if (k === ch && stat > 0) return;
-    vids[PROJECTS[ch].id].v.pause(); ch = k; stat = 0.42; osd = 3; SFX.static(); if (manual) { auto = false; idle = 0; }
-  };
-  return {
-    scene, camera,
-    enter() { stat = 0.5; osd = 3; idle = 0; auto = true; },
-    update(dt) {
-      stat = Math.max(0, stat - dt); osd = Math.max(0, osd - dt); idle += dt;
-      if (auto && idle > 7) { idle = 0; setCh(ch + 1, false); }
-      if (!auto && idle > 14) auto = true;       // left alone long enough: start surfing again
-      if (cur === 'tv' || trans?.to === 'tv') playAll([vids[PROJECTS[ch].id].v]);
-    },
-    drawUI(a) {
-      const p = PROJECTS[ch], v = vids[p.id].v;
-      ctx.save(); ctx.globalAlpha = a;
-      // the picture: as large as the screen allows
-      const top = PORTRAIT ? H * 0.2 : H * 0.13, avH = PORTRAIT ? H * 0.4 : H * 0.66, avW = PORTRAIT ? W * 0.94 : W * 0.9;
-      const asp = p.portrait ? 9 / 16 : 16 / 9; let vh = avH, vw = vh * asp; if (vw > avW) { vw = avW; vh = vw / asp; }
-      const vx = W / 2 - vw / 2, vy = PORTRAIT ? H * 0.42 - vh / 2 : top + (avH - vh) / 2;
-      const U = composeMat.uniforms, live = v.readyState >= 2 && vids[p.id].frame;
-      U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(vx / W, 1 - (vy + vh) / H, (vx + vw) / W, 1 - vy / H);
-      U.vAmt.value = a * (1 - Math.min(1, stat / 0.3));
-      // static between channels
-      if (stat > 0) {
-        ctx.save(); ctx.imageSmoothingEnabled = false; ctx.globalAlpha *= Math.min(1, stat / 0.25);
-        ctx.drawImage(noiseFrames[(time * 30 | 0) % 3], vx, vy, vw, vh);
-        ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(vx, vy + ((time * 3) % 1) * vh, vw, 18 * S);
-        ctx.restore();
-      }
-      box(vx - 6 * S, vy - 6 * S, vw + 12 * S, vh + 12 * S, { color: 'rgba(255,179,71,.55)', lw: 1.5 });
-      // on-screen display, like an old set
-      const oa = Math.min(1, 0.35 + osd);
-      ctx.save(); ctx.globalAlpha *= oa;
-      const oz = PORTRAIT && vh < H * 0.3 ? 0.6 : 1;
-      ctx.save(); ctx.translate(vx, vy); ctx.scale(oz, oz); ctx.translate(-vx, -vy);
-      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(vx + 10 * S, vy + 10 * S, 170 * S, 98 * S);
-      text('CH ' + String(ch + 1).padStart(2, '0'), vx + 22 * S, vy + 60 * S, { size: 58, color: '#7dff9c', glow: 22 });
-      text(auto ? '● AUTO SURF' : '■ MANUAL', vx + 24 * S, vy + 96 * S, { size: 14, color: auto ? '#ff6b6b' : DIM });
-      ctx.restore(); ctx.restore();
-      // lower third
-      const ly = vy + vh - 26 * S;
-      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(vx, ly - 58 * S, vw, 70 * S);
-      text(p.title, vx + 22 * S, ly - 20 * S, { size: 34, kind: 'bs', color: '#ffffff', fit: vw * 0.6 });
-      text(p.cat, vx + 22 * S, ly + 4 * S, { size: 15, color: AMBER, fit: vw * 0.6 });
-      // headline + controls
-      if (PORTRAIT) { text('ON AIR', W / 2, H * 0.14, { size: 44, kind: 'bs', align: 'center', color: AMBER, glow: 18 }); text('flip through the reel like TV channels', W / 2, H * 0.14 + 34 * S, { size: 16, align: 'center', color: DIM }); }
-      else text('ON AIR  ·  CHANNEL SURF THE REEL', W / 2, H * 0.095, { size: 24, align: 'center', color: AMBER, glow: 14 });
-      const cy = vy + vh + (PORTRAIT ? 52 : 44) * S;
-      const bw = PORTRAIT ? W * 0.27 : 150 * S, bh = Math.max(48 * S, MOBILE ? 48 * CSSPX : 0);
-      [[-1, '◀ CH'], [1, 'CH ▶']].forEach(([d, l]) => {
-        const x = d < 0 ? W / 2 - (PORTRAIT ? W * 0.44 : 250 * S) : W / 2 + (PORTRAIT ? W * 0.44 : 250 * S) - bw, hov = hoverIn(x, cy - bh / 2, bw, bh);
-        if (hov) { ctx.fillStyle = 'rgba(255,179,71,.14)'; ctx.fillRect(x, cy - bh / 2, bw, bh); }
-        box(x, cy - bh / 2, bw, bh, { color: hov ? '#fff' : AMBER, lw: 2 });
-        text(l, x + bw / 2, cy + 7 * S, { size: 20, align: 'center', color: hov ? '#fff' : AMBER });
-        region(x, cy - bh / 2, bw, bh, () => { SFX.tick(); setCh(ch + d); }, d < 0 ? 'ch-prev' : 'ch-next');
-      });
-      { // open the channel's project page
-        const l = '▶ WATCH', bw2 = PORTRAIT ? W * 0.3 : 170 * S, x = W / 2 - bw2 / 2, hov = hoverIn(x, cy - bh / 2, bw2, bh);
-        ctx.fillStyle = hov ? 'rgba(109,255,156,.3)' : 'rgba(109,255,156,.14)'; ctx.fillRect(x, cy - bh / 2, bw2, bh);
-        box(x, cy - bh / 2, bw2, bh, { color: GREEN, lw: 2 });
-        text(l, W / 2, cy + 7 * S, { size: 20, align: 'center', color: GREEN });
-        region(x, cy - bh / 2, bw2, bh, () => openProject(ch), 'ch-open');
-      }
-      // channel presets 01..08
-      const py = cy + (PORTRAIT ? 58 : 50) * S, pw = Math.min(46 * S, W * 0.9 / PROJECTS.length - 6 * S);
-      PROJECTS.forEach((_, i) => {
-        const x = W / 2 + (i - (PROJECTS.length - 1) / 2) * (pw + 6 * S) - pw / 2, on = i === ch;
-        ctx.fillStyle = on ? 'rgba(255,179,71,.85)' : 'rgba(0,6,10,.6)'; ctx.fillRect(x, py - 15 * S, pw, 30 * S);
-        box(x, py - 15 * S, pw, 30 * S, { color: on ? AMBER : DIM, lw: 1 });
-        text(String(i + 1).padStart(2, '0'), x + pw / 2, py + 5 * S, { size: 14, align: 'center', color: on ? '#140a00' : DIM });
-        region(x, py - 18 * S, pw, 36 * S, () => { SFX.tick(); setCh(i); }, 'preset:' + i);
-      });
-      text(PORTRAIT ? 'swipe the picture sideways to change channel' : '←  →  keys  ·  drag the picture sideways', W / 2, py + 40 * S, { size: PORTRAIT ? 15 : 13, align: 'center', color: DIM });
-      this.cy = PORTRAIT ? Math.max(py + 96 * S, H * 0.8) : py + 76 * S;
-      ctx.restore();
-    },
-    cueY() { return this.cy; },
-    onDown() { drag = { x: pointer.px }; },
-    onUp() { if (!drag) return; const dx = (pointer.px - drag.x) / CSSPX; drag = null; if (Math.abs(dx) > 50) setCh(ch + (dx < 0 ? 1 : -1)); },
-    onKey(e) { if (e.key === 'ArrowRight') { setCh(ch + 1); return true; } if (e.key === 'ArrowLeft') { setCh(ch - 1); return true; } if (e.key === 'Enter') { openProject(ch); return true; } return false; },
-  };
-})();
-
 // ---------------- BEHIND THE FRAME: drag a scan line across raw vs finished frames
 const BA = [
   { raw: 'media/ba/scba2_raw.jpg', fin: 'media/ba/scba2_final.jpg', shot: 'THE MASK', note: 'Raw shot: an unreadable label burned into the footage. Final: label painted out, replaced by a clean, accurate callout.' },
@@ -924,6 +830,7 @@ sections.process = (() => {
   let k = 0, split = 0.5, drag = false, idleT = 0, tex = null;
   const load = () => { if (!tex) tex = BA.map((b) => ({ raw: lazyTex(b.raw), fin: lazyTex(b.fin) })); };
   let frame = [0, 0, 1, 1];
+  setTimeout(load, 5000);   // fetch the six frames quietly after the site has loaded, so the page never opens black
   return {
     scene, camera,
     enter() { load(); idleT = 0; },
@@ -1368,7 +1275,7 @@ sections.void = (() => {
 
 // ------------------------------------------------------------------ chrome: header + side pager
 // Thin instrument layer: crop marks, section tag, timecode, live readouts.
-const hudNames = { hero: 'HOME', work: 'SELECTED WORK', tv: 'ON AIR', process: 'BEHIND THE FRAME', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
+const hudNames = { hero: 'HOME', work: 'SELECTED WORK', process: 'BEHIND THE FRAME', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
 let fpsS = 60;
 // sound on/off + DEGAUSS, bottom right on every page
 function audioButtons(m, by) {
@@ -1398,7 +1305,7 @@ function drawHUD() {
 // "what's next" cue at the bottom of every section: tells phone users to swipe up, desktop users to scroll.
 // It is also a button. On Work it turns amber once the visitor reaches the last project.
 const MAILTO = 'mailto:prashantsawale81@gmail.com?subject=' + encodeURIComponent('Project enquiry via your portfolio');
-const nextNames = { work: 'ON AIR', tv: 'BEHIND THE FRAME', process: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
+const nextNames = { work: 'BEHIND THE FRAME', process: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
 function drawNextCue(a) {
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
   const last = cur === 'work' && sections.work.atEnd?.();
