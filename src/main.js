@@ -242,7 +242,7 @@ let wantPointer = false;
 
 // ------------------------------------------------------------------ sections
 const sections = {};
-const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact'];
+const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact', 'void'];
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
 let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0;
 
@@ -318,6 +318,7 @@ sections.boot = {
   // intro runs faster than real time, and faster still for someone who has seen it before
   speed: (() => { try { return localStorage.getItem('ps_seen') ? 2.8 : 1.6; } catch (_) { return 1.6; } })(),
   skip() { if (this.t > 0.15 && !swap) startSwap('hero'); },
+  enter() { if (this.t === 0) return; Object.assign(this, { t: 0, shown: 0, lockT: -1, mask: null, rain: makeRain(), speed: 2.8 }); },
   update(dt) {
     dt *= this.speed; this.t += dt;
     const real = total ? loaded / total : 0;
@@ -890,11 +891,12 @@ sections.contact = (() => {
   const globe = O.makeWireGlobe(2.1); globe.position.set(0, 0, -2.5); globe.rotation.z = 0.35; scene.add(globe);
   globe.children[0].material.opacity = 0.35; globe.children[0].material.color.multiplyScalar(0.45);
   const grid = O.makeGridFloor({ color: 0x5dff9a, y: -2, size: 0.6, fade: 9, opacity: 0.3 }); scene.add(grid);
-  let t0 = 0, copiedT = -9;
+  let t0 = 0, copiedT = -9, cueYv = null;
   const EMAIL = 'prashantsawale81@gmail.com';
   return {
     scene, camera,
     enter() { t0 = time; },
+    cueY() { return cueYv; },
     update(dt) { stars.rotation.y += dt * 0.01; globe.rotation.y += dt * 0.18; grid.material.uniforms.time.value = time; globe.position.y = PORTRAIT ? 0.6 : 0; },
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
@@ -953,6 +955,7 @@ sections.contact = (() => {
         ctx.restore();
         region(ox, oy, w, oh, o.act, o.id);
       });
+      cueYv = PORTRAIT ? y + 2 * (oh + 12 * S) + 34 * S : null;
       // footer
       const fy = H * (PORTRAIT ? 0.92 : 0.9);
       text('© 2026 Prashant Sawale', PORTRAIT ? cx : W * 0.06, fy, { size: 15, color: DIM, align: PORTRAIT ? 'center' : 'left' });
@@ -965,9 +968,146 @@ sections.contact = (() => {
   };
 })();
 
+// ---------------- VOID: a secret last section. A red button nobody should press.
+// Pressing it starts a countdown (abortable), then plays one of four random endings and reboots to home.
+sections.void = (() => {
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x000000);
+  const camera = persp(60); camera.position.set(0, 0, 5);
+  const stars = O.makeStars(900, 30); scene.add(stars);
+  const CAPS = ['DO NOT PRESS', "SERIOUSLY. DON'T.", 'PRESS FOR CHAOS', 'EXPERIMENTAL. UNSTABLE.', 'TOTALLY SAFE BUTTON'];
+  const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
+  const ENDS = ['warp', 'panic', 'wormhole', 'singularity'];
+  const MSG = { warp: 'HYPERSPACE JUMP ENGAGED', panic: 'PRASH-OS KERNEL PANIC', wormhole: 'ENTERING WORMHOLE', singularity: 'SINGULARITY DETECTED' };
+  let state = 'idle', st = 0, end = 'warp', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null;
+  let pts = [];
+  const pick = () => {
+    let last = ''; try { last = localStorage.getItem('ps_end') || ''; } catch (_) { /* private mode */ }
+    const opts = ENDS.filter((e) => e !== last), e = opts[(Math.random() * opts.length) | 0];
+    try { localStorage.setItem('ps_end', e); } catch (_) { /* private mode */ }
+    return e;
+  };
+  const press = () => { if (state !== 'idle') return; state = 'count'; st = time; end = pick(); flashV = 0.4; hold = 0; };
+  const abort = () => { if (state !== 'count') return; state = 'idle'; abortT = time; };
+  const seedPts = () => { pts = Array.from({ length: 420 }, () => ({ a: Math.random() * 7, r: Math.random(), z: Math.random(), c: (Math.random() * 3) | 0, ch: rg() })); };
+  return {
+    scene, camera,
+    enter() { state = 'idle'; hold = 0; cap = (Math.random() * CAPS.length) | 0; seedPts(); },
+    update(dt) {
+      stars.rotation.z += dt * (state === 'fx' && end === 'warp' ? 0.6 : 0.02);
+      camera.position.z = state === 'fx' && end === 'warp' ? Math.max(-20, 5 - Math.pow(time - st, 2) * 6) : 5;
+      if (state === 'count' && time - st > 3) { state = 'fx'; st = time; flashV = 0.8; }
+      if (state === 'fx' && time - st > 3.6 && !swap) { state = 'done'; flashV = 1; startSwap('boot'); }
+      wiggle = Math.max(0, wiggle - dt);
+      // holding the plate charges it; letting go drains it
+      const over = plate && pointer.down && hoverIn(plate[0], plate[1], plate[2], plate[3]);
+      if (state === 'idle') { if (over) { hold += dt / 1.5; if (hold >= 1) press(); } else if (hold > 0) { if (hold > 0.25 && !pointer.down) dropT = time; hold = Math.max(0, hold - dt * 2.5); } }
+    },
+    drawUI(a) {
+      ctx.save(); ctx.globalAlpha = a;
+      const cx = W / 2, cy = H * (PORTRAIT ? 0.46 : 0.5), t = time - st, R = PORTRAIT ? W * 0.29 : Math.min(W, H) * 0.19;
+      if (state === 'idle' || state === 'count') {
+        // hazard stripes behind the button
+        if (state === 'count') { ctx.fillStyle = `rgba(255,30,30,${0.18 + 0.16 * Math.sin(time * 18)})`; ctx.fillRect(0, 0, W, H); }
+        text(state === 'count' ? 'SELF-DESTRUCT SEQUENCE ARMED' : (PORTRAIT ? '[ CLASSIFIED ]' : '[ CLASSIFIED ] · YOU WERE NOT SUPPOSED TO FIND THIS'), cx, H * 0.17, { size: 18, align: 'center', color: state === 'count' ? '#ff5a5a' : AMBER, fit: W * 0.9 });
+        // the control: a chamfered console plate. Hold it to charge; let go early and it drains.
+        const RED = '#ff4d4d', shake = (state === 'count' ? 5 : hold * 4 + Math.sin(wiggle * 40) * 6 * wiggle) * S;
+        const pw = Math.min(W * (PORTRAIT ? 0.86 : 0.5), 620 * S), ph = (PORTRAIT ? 150 : 140) * S, c = 22 * S;
+        const px = cx - pw / 2 + (Math.random() - 0.5) * shake, py = cy - ph / 2 + (Math.random() - 0.5) * shake;
+        plate = [px, py, pw, ph];
+        const chamfer = (x, y, w, h, k) => { ctx.beginPath(); ctx.moveTo(x + k, y); ctx.lineTo(x + w - k, y); ctx.lineTo(x + w, y + k); ctx.lineTo(x + w, y + h - k); ctx.lineTo(x + w - k, y + h); ctx.lineTo(x + k, y + h); ctx.lineTo(x, y + h - k); ctx.lineTo(x, y + k); ctx.closePath(); };
+        // outer bracket + labels
+        ctx.save(); ctx.strokeStyle = 'rgba(166,235,255,.35)'; ctx.lineWidth = Math.max(1, 1.2 * S); chamfer(px - 14 * S, py - 14 * S, pw + 28 * S, ph + 28 * S, c + 10 * S); ctx.stroke(); ctx.restore();
+        text(PORTRAIT ? 'PROTOCOL 07' : 'PROTOCOL 07 // SELF-DESTRUCT', px - 14 * S, py - 26 * S, { size: 13, color: DIM, fit: pw * 0.62 });
+        text(state === 'count' ? 'ARMED' : hold > 0.02 ? 'CHARGING ' + Math.round(hold * 100) + '%' : 'STANDBY', px + pw + 14 * S, py - 26 * S, { size: 13, align: 'right', color: hold > 0.02 || state === 'count' ? RED : AMBER });
+        // glass body
+        ctx.save(); chamfer(px, py, pw, ph, c); ctx.fillStyle = 'rgba(30,4,6,.82)'; ctx.fill(); ctx.clip();
+        // charge fill with moving hazard stripes
+        const fill = state === 'count' ? 1 : hold;
+        if (fill > 0) {
+          ctx.fillStyle = `rgba(255,40,40,${0.35 + 0.25 * fill})`; ctx.fillRect(px, py, pw * fill, ph);
+          ctx.strokeStyle = 'rgba(0,0,0,.28)'; ctx.lineWidth = 10 * S;
+          for (let k = -ph; k < pw * fill + ph; k += 28 * S) { const o = (time * 60 * S) % (28 * S); ctx.beginPath(); ctx.moveTo(px + k + o, py + ph); ctx.lineTo(px + k + o + ph, py); ctx.stroke(); }
+        }
+        // idle shimmer sweep
+        if (state === 'idle' && hold < 0.02) { const sx2 = px + ((time * 0.35) % 1.4 - 0.2) * pw; const g = ctx.createLinearGradient(sx2 - 60 * S, 0, sx2 + 60 * S, 0); g.addColorStop(0, 'rgba(255,77,77,0)'); g.addColorStop(0.5, 'rgba(255,77,77,.16)'); g.addColorStop(1, 'rgba(255,77,77,0)'); ctx.fillStyle = g; ctx.fillRect(px, py, pw, ph); }
+        ctx.restore();
+        // edge + segment ticks
+        const hv = hoverIn(px, py, pw, ph) && state === 'idle';
+        ctx.save(); ctx.shadowColor = RED; ctx.shadowBlur = (12 + (hv ? 16 : 0) + fill * 30 + 8 * Math.sin(time * 4)) * S;
+        ctx.strokeStyle = RED; ctx.lineWidth = Math.max(2, 2.5 * S); chamfer(px, py, pw, ph, c); ctx.stroke(); ctx.restore();
+        const segs = 24;
+        for (let i = 0; i < segs; i++) { const on = i / segs < fill; ctx.fillStyle = on ? '#fff' : 'rgba(255,77,77,.35)'; ctx.fillRect(px + c + i * (pw - 2 * c) / segs, py + ph - 14 * S, (pw - 2 * c) / segs - 3 * S, 5 * S); }
+        // label
+        if (state === 'count') text(String(Math.max(1, 3 - Math.floor(t))), cx, py + ph * 0.66, { size: 110, kind: 'bs', align: 'center', color: '#fff', glow: 30 });
+        else text(MOBILE ? 'HOLD TO EXECUTE' : 'HOLD TO EXECUTE', cx, py + ph * 0.6, { size: 64, kind: 'bs', align: 'center', color: fill > 0.5 ? '#fff' : RED, glow: 18, fit: pw - 60 * S });
+        if (state === 'idle') {
+          text(CAPS[cap], cx, py - 80 * S, { size: 54, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 22, fit: W * 0.9 });
+          const quip = time - abortT < 3 ? 'Aborted. Wise. Or are you just scared?' : time - dropT < 2.5 ? 'Chicken.' : SUBS[cap];
+          text(quip, cx, py + ph + 52 * S, { size: 17, align: 'center', color: time - abortT < 3 || time - dropT < 2.5 ? GREEN : DIM, fit: W * 0.9 });
+          region(px, py, pw, ph, () => {}, 'red-button');
+        } else {
+          const aw = 220 * S, ah = Math.max(48 * S, 48 * CSSPX), ax = cx - aw / 2, ay = py + ph + 40 * S, ha = hoverIn(ax, ay, aw, ah);
+          ctx.fillStyle = ha ? 'rgba(255,255,255,.15)' : 'rgba(0,0,0,.6)'; ctx.fillRect(ax, ay, aw, ah);
+          box(ax, ay, aw, ah, { color: ha ? '#fff' : RED });
+          text('✕ ABORT', cx, ay + ah * 0.64, { size: 20, align: 'center', color: ha ? '#fff' : RED });
+          region(ax, ay, aw, ah, abort, 'abort');
+        }
+      } else if (state === 'fx') {
+        const k = clamp01(t / 3.2);
+        ctx.fillStyle = '#000'; ctx.globalAlpha = a * Math.min(1, t * 2); ctx.fillRect(0, 0, W, H); ctx.globalAlpha = a;
+        if (end === 'warp') {
+          // star streaks accelerating out of the centre
+          ctx.lineCap = 'round';
+          pts.forEach((p) => {
+            const sp = 0.2 + Math.pow(k, 2) * 3, z = (p.z + t * sp) % 1, d0 = Math.pow(z, 3) * W, d1 = Math.pow(Math.max(0, z - 0.04 - k * 0.2), 3) * W;
+            ctx.strokeStyle = ['#bff6ff', '#6dff9c', '#ffffff'][p.c]; ctx.lineWidth = Math.max(1, z * 3 * S); ctx.globalAlpha = a * z;
+            ctx.beginPath(); ctx.moveTo(cx + Math.cos(p.a) * d1, cy + Math.sin(p.a) * d1); ctx.lineTo(cx + Math.cos(p.a) * d0, cy + Math.sin(p.a) * d0); ctx.stroke();
+          });
+          ctx.globalAlpha = a; if (k > 0.85) { ctx.fillStyle = `rgba(255,255,255,${(k - 0.85) / 0.15})`; ctx.fillRect(0, 0, W, H); }
+        } else if (end === 'wormhole') {
+          for (let i = 0; i < 26; i++) {
+            const z = ((i / 26) + t * (0.35 + k)) % 1, s = Math.pow(z, 2.4) * Math.max(W, H) * 1.2, rot = t * 1.5 + i * 0.25;
+            ctx.save(); ctx.translate(cx + Math.sin(t * 2 + i) * 20 * S * k, cy + Math.cos(t * 1.7 + i) * 20 * S * k); ctx.rotate(rot);
+            ctx.strokeStyle = [GREEN, CYAN, AMBER][i % 3]; ctx.lineWidth = Math.max(1, 3 * z * S); ctx.globalAlpha = a * z;
+            const sides = 6; ctx.beginPath(); for (let j = 0; j <= sides; j++) { const an = j / sides * Math.PI * 2; ctx.lineTo(Math.cos(an) * s, Math.sin(an) * s); } ctx.stroke(); ctx.restore();
+          }
+        } else if (end === 'singularity') {
+          // the page's own letters spiral into a black hole
+          const hole = R * (0.25 + k * 0.6);
+          pts.forEach((p) => {
+            const r = (1 - Math.min(1, k * 1.3 + p.r * 0.2)) * p.r * Math.max(W, H) * 0.7 + hole, an = p.a + t * (1 + 3 / (r / R + 0.2));
+            ctx.globalAlpha = a * Math.min(1, r / (hole * 2)); text(p.ch, cx + Math.cos(an) * r, cy + Math.sin(an) * r * 0.55, { size: 16, align: 'center', color: [GREEN, CYAN, AMBER][p.c] });
+          });
+          ctx.globalAlpha = a; ctx.strokeStyle = AMBER; ctx.lineWidth = 4 * S; ctx.shadowColor = AMBER; ctx.shadowBlur = 30 * S;
+          ctx.beginPath(); ctx.ellipse(cx, cy, hole * 1.4, hole * 0.5, 0, 0, 7); ctx.stroke(); ctx.shadowBlur = 0;
+          ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(cx, cy, hole, 0, 7); ctx.fill();
+        } else {
+          // kernel panic: hex dump racing past, screen tearing into slices
+          ctx.fillStyle = '#0a1a8a'; ctx.globalAlpha = a * 0.9; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = a;
+          const lh = 20 * S, rows = Math.ceil(H / lh);
+          for (let r = 0; r < rows; r++) {
+            const off = (Math.random() < 0.15 * k ? (Math.random() - 0.5) * 80 * S : 0);
+            let line = ''; for (let j = 0; j < 8; j++) line += ((Math.random() * 0xffffffff) >>> 0).toString(16).padStart(8, '0').toUpperCase() + ' ';
+            text(line, 20 * S + off, r * lh + ((t * 400 * S) % lh), { size: 13, color: 'rgba(200,220,255,.35)' });
+          }
+          text(':( PRASH-OS RAN INTO TOO MUCH CREATIVITY', cx, H * 0.42, { size: 34, kind: 'bs', align: 'center', color: '#fff', fit: W * 0.9 });
+          text('error 0xC0FFEE · motion levels exceeded safe limits', cx, H * 0.42 + 44 * S, { size: 17, align: 'center', color: '#cfe0ff', fit: W * 0.9 });
+          text('rebooting in ' + Math.max(0, 3.6 - t).toFixed(1) + 's…', cx, H * 0.42 + 80 * S, { size: 17, align: 'center', color: '#fff' });
+        }
+        if (end !== 'panic') text(MSG[end], cx, H * 0.86, { size: 22, align: 'center', color: '#fff', glow: 12, fit: W * 0.9 });
+      }
+      ctx.restore();
+    },
+    busy() { return state === 'fx'; },
+    force(e) { end = e; state = 'fx'; st = time; },   // test hook
+    onClick() { if (state === 'idle') wiggle = 0.6; },
+    onKey(e) { if (e.key === 'Enter' && state === 'idle') { press(); return true; } if (e.key === 'Escape') { abort(); return true; } return false; },
+  };
+})();
+
 // ------------------------------------------------------------------ chrome: header + side pager
 // Thin instrument layer: crop marks, section tag, timecode, live readouts.
-const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT' };
+const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
 let fpsS = 60;
 function drawHUD() {
   const m = W * 0.03, L = 22 * S, lw = Math.max(1, Math.round(2 * S));
@@ -990,13 +1130,13 @@ function drawHUD() {
 // "what's next" cue at the bottom of every section: tells phone users to swipe up, desktop users to scroll.
 // It is also a button. On Work it turns amber once the visitor reaches the last project.
 const MAILTO = 'mailto:prashantsawale81@gmail.com?subject=' + encodeURIComponent('Project enquiry via your portfolio');
-const nextNames = { work: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT' };
+const nextNames = { work: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
 function drawNextCue(a) {
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
   const last = cur === 'work' && sections.work.atEnd?.();
   const col = last ? AMBER : 'rgba(166,235,255,.85)';
   const label = (MOBILE ? 'SWIPE UP' : 'SCROLL') + '  ·  NEXT: ' + nx;
-  const cy = PORTRAIT ? H - 92 * S : cur === 'work' ? H * 0.88 + 50 * S : H - 112 * S, bob = Math.sin(time * 4) * 4 * S;
+  const cy = sections[cur].cueY?.() ?? (PORTRAIT ? H - 92 * S : H - 112 * S), bob = Math.sin(time * 4) * 4 * S;
   ctx.save(); ctx.globalAlpha = a * (0.75 + 0.25 * Math.sin(time * 3));
   font(15); const tw = ctx.measureText(label).width;
   const bw = tw + 70 * S, bh = 40 * S, bx = W / 2 - bw / 2, by = cy - bh / 2;
@@ -1011,7 +1151,7 @@ function drawNextCue(a) {
   region(bx, by - 10 * S, bw, bh + 20 * S, () => step(1), 'next-section');
 }
 function drawChrome(a) {
-  if (cur === 'boot' || cur === 'project') return;
+  if (cur === 'boot' || cur === 'project' || (cur === 'void' && sections.void.busy())) return;
   ctx.save(); ctx.globalAlpha = a;
   const y = 52 * S;
   link('PRASHANT*SAWALE', W * 0.05, y, () => { menuOpen = false; go('hero'); }, { size: 34, kind: 'bs', color: '#eaf9ff' });
