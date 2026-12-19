@@ -976,7 +976,7 @@ sections.void = (() => {
   const stars = O.makeStars(900, 30); scene.add(stars);
   const CAPS = ['DO NOT PRESS', "SERIOUSLY. DON'T.", 'PRESS FOR CHAOS', 'EXPERIMENTAL. UNSTABLE.', 'TOTALLY SAFE BUTTON'];
   const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
-  const ENDS = ['warp', 'panic', 'wormhole', 'singularity'];
+  const ENDS = ['panic', 'warp'];   // wormhole and singularity drawings are kept below but not used
   const MSG = { warp: 'HYPERSPACE JUMP ENGAGED', panic: 'PRASH-OS KERNEL PANIC', wormhole: 'ENTERING WORMHOLE', singularity: 'SINGULARITY DETECTED' };
   let state = 'idle', st = 0, end = 'warp', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null;
   let pts = [];
