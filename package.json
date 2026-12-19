@@ -12,6 +12,7 @@
     "three": "^0.170.0"
   },
   "devDependencies": {
+    "@fontsource/vt323": "^5.3.1",
     "vite": "^6.0.0"
   }
 }

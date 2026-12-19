@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export const SCREEN_W = 1.42, SCREEN_H = 1.065;
-const MONO = '"Cascadia Mono", Consolas, "Courier New", monospace';
+const MONO = 'VT, "Cascadia Mono", Consolas, monospace';
 
 function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -85,7 +85,7 @@ export function makeMonitor({ body = 0x1b1e23, stand = true } = {}) {
 
   const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.07), new THREE.MeshBasicMaterial({
     transparent: true, toneMapped: false,
-    map: canvasTex(512, 78, (c, w, h) => { c.fillStyle = '#9fb4c4'; c.font = `bold 52px ${MONO}`; c.textBaseline = 'middle'; c.fillText('PRASH-OS', 8, h / 2 + 2); }),
+    map: canvasTex(512, 78, (c, w, h) => { c.fillStyle = '#9fb4c4'; c.font = `52px ${MONO}`; c.textBaseline = 'middle'; c.fillText('PRASH-OS', 8, h / 2 + 2); }),
   }));
   badge.position.set(-0.55, -0.64, 0.422); g.add(badge);
 
@@ -108,7 +108,7 @@ export function makeKeyboard() {
   const cols = 8, cell = 64;
   const atlas = canvasTex(cols * cell, Math.ceil(chars.length / cols) * cell, (c) => {
     c.fillStyle = '#2b3037'; c.fillRect(0, 0, 9999, 9999);
-    c.fillStyle = '#c9d6df'; c.font = `bold 30px ${MONO}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = '#c9d6df'; c.font = `30px ${MONO}`; c.textAlign = 'center'; c.textBaseline = 'middle';
     [...chars].forEach((ch, i) => c.fillText(ch === ' ' ? '' : ch, (i % cols) * cell + cell / 2, Math.floor(i / cols) * cell + cell / 2));
   });
   const nRows = Math.ceil(chars.length / cols);
@@ -163,12 +163,12 @@ export function makeFloppy() {
       c.fillStyle = '#2c6fd6'; c.fillRect(0, 0, w, 46);
       c.strokeStyle = 'rgba(40,80,160,.35)'; c.lineWidth = 2;
       for (let y = 120; y < h; y += 58) { c.beginPath(); c.moveTo(24, y); c.lineTo(w - 24, y); c.stroke(); }
-      c.fillStyle = '#fff'; c.font = `bold 26px ${MONO}`; c.fillText('PRASH-OS   1.44 MB   HD', 24, 32);
-      c.fillStyle = '#1b1b22'; c.font = `bold 50px ${MONO}`; c.fillText('PRASHANT_SAWALE', 30, 108);
-      c.font = `bold 44px ${MONO}`; c.fillText('.REEL  (2026)', 30, 166);
-      c.fillStyle = '#1b1b22'; c.font = `bold 30px ${MONO}`; c.fillText('WRITE TO:', 30, 274);
-      c.font = `bold 33px ${MONO}`; c.fillText('prashantsawale81@gmail.com', 30, 330);
-      c.fillStyle = '#c43a2e'; c.font = `italic bold 40px ${MONO}`; c.fillText('✉ tap to email me →', 30, 446);
+      c.fillStyle = '#fff'; c.font = `26px ${MONO}`; c.fillText('PRASH-OS   1.44 MB   HD', 24, 32);
+      c.fillStyle = '#1b1b22'; c.font = `50px ${MONO}`; c.fillText('PRASHANT_SAWALE', 30, 108);
+      c.font = `44px ${MONO}`; c.fillText('.REEL  (2026)', 30, 166);
+      c.fillStyle = '#1b1b22'; c.font = `30px ${MONO}`; c.fillText('WRITE TO:', 30, 274);
+      c.font = `33px ${MONO}`; c.fillText('prashantsawale81@gmail.com', 30, 330);
+      c.fillStyle = '#c43a2e'; c.font = `40px ${MONO}`; c.fillText('✉ tap to email me →', 30, 446);
     }),
   }));
   label.position.set(0, -0.19, 0.0235); g.add(label);
@@ -231,7 +231,7 @@ function edgeTex() {
   if (edgeTexCache) return edgeTexCache;
   edgeTexCache = canvasTex(1024, 48, (c, w, h) => {
     c.fillStyle = '#000'; c.fillRect(0, 0, w, h);
-    c.fillStyle = '#ff9f43'; c.font = `bold 30px ${MONO}`; c.textBaseline = 'middle';
+    c.fillStyle = '#ff9f43'; c.font = `30px ${MONO}`; c.textBaseline = 'middle';
     c.fillText('PRASH-OS 5219  ▸ 24  ▸  2026  ◂ 25A', 10, h / 2 + 2);
   });
   edgeTexCache.wrapS = THREE.RepeatWrapping;
@@ -406,8 +406,8 @@ export function makeConsole({ body = 0xb9b09f, trim = 0x1d1b19 } = {}) {
     map: canvasTex(1024, 80, (c, w, h) => {
       c.fillStyle = '#141312'; c.fillRect(0, 0, w, h);
       ['#ff5d5d', '#ffb347', '#ffe45c', '#6dff9c', '#58d8ff'].forEach((col, i) => { c.fillStyle = col; c.fillRect(30, 18 + i * 9, 56, 6); });
-      c.fillStyle = '#e8e1d2'; c.font = `italic 900 40px ${MONO}`; c.textBaseline = 'middle'; c.fillText('PRASH-OS', 104, h / 2 + 2);
-      c.font = `bold 26px ${MONO}`; c.textAlign = 'right'; c.fillStyle = '#b7ad9b'; c.fillText('PERSONAL MOTION COMPUTER   PS-2026', w - 30, h / 2 + 2);
+      c.fillStyle = '#e8e1d2'; c.font = `40px ${MONO}`; c.textBaseline = 'middle'; c.fillText('PRASH-OS', 104, h / 2 + 2);
+      c.font = `26px ${MONO}`; c.textAlign = 'right'; c.fillStyle = '#b7ad9b'; c.fillText('PERSONAL MOTION COMPUTER   PS-2026', w - 30, h / 2 + 2);
     }),
   }));
   const slope = Math.atan2(0.38, 2.0);

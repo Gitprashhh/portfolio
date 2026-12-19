@@ -7,7 +7,8 @@ import * as O from './objects.js';
 import { PROJECTS } from './data.js';
 
 const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
-const MONO = '"Cascadia Mono", Consolas, "Courier New", monospace';
+await Promise.race([document.fonts.load('40px VT'), new Promise((r) => setTimeout(r, 1500))]);
+const MONO = 'VT, "Cascadia Mono", Consolas, monospace';   // VT323: DEC VT320 terminal face
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // phones / touch devices get a portrait layout and lighter effects
 const MOBILE = matchMedia('(pointer: coarse)').matches || innerWidth < 760;
@@ -131,12 +132,12 @@ function barrel(u, v) { const cx = u - 0.5, cy = v - 0.5, d = cx * cx + cy * cy;
 let loaded = 0, total = 0;
 const tick = () => { loaded++; };
 const vids = {};
-function video(id, src) {
-  total++;
+function video(id, src, lazy) {
+  if (!lazy) total++;
   const v = document.createElement('video');
-  Object.assign(v, { src, muted: true, loop: true, playsInline: true, preload: 'auto', crossOrigin: 'anonymous' });
+  Object.assign(v, { src, muted: true, loop: true, playsInline: true, preload: lazy ? 'metadata' : 'auto', crossOrigin: 'anonymous' });
   v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
-  v.addEventListener('loadeddata', tick, { once: true });
+  if (!lazy) v.addEventListener('loadeddata', tick, { once: true });
   const tex = new THREE.VideoTexture(v); tex.colorSpace = THREE.SRGBColorSpace;
   vids[id] = { v, tex, frame: false };
   const mark = () => { vids[id].frame = true; };
@@ -147,12 +148,12 @@ function video(id, src) {
 let origOpen = false;
 const orig = (() => {
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'position:fixed;inset:0;z-index:50;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;font:600 14px/1.2 monospace;color:#cfe8f2';
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:50;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;font:400 20px/1.2 VT,monospace;color:#cfe8f2';
   const bar = document.createElement('div');
   bar.style.cssText = 'position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:14px 18px;gap:12px;background:linear-gradient(#000c,#0000)';
   const title = document.createElement('div'); title.style.cssText = 'letter-spacing:.08em;text-transform:uppercase;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
   const back = document.createElement('button'); back.textContent = '✕  BACK TO CRT';
-  back.style.cssText = 'font:700 14px monospace;letter-spacing:.08em;color:#ffb347;background:#000a;border:2px solid #ffb347;padding:10px 16px;cursor:pointer;min-height:44px';
+  back.style.cssText = 'font:400 20px VT,monospace;letter-spacing:.08em;color:#ffb347;background:#000a;border:2px solid #ffb347;padding:10px 16px;cursor:pointer;min-height:44px';
   const vid = document.createElement('video'); vid.controls = true; vid.playsInline = true; vid.loop = true; vid.setAttribute('playsinline', '');
   vid.style.cssText = 'max-width:100vw;max-height:calc(100vh - 80px);margin-top:40px;background:#000;outline:none';
   bar.append(title, back); wrap.append(bar, vid); document.body.append(wrap);
@@ -169,9 +170,9 @@ function closeOriginal() { orig.vid.pause(); orig.vid.removeAttribute('src'); or
 const texLoader = new THREE.TextureLoader();
 function image(src) { total++; const t = texLoader.load(src, tick, undefined, tick); t.colorSpace = THREE.SRGBColorSpace; return t; }
 const heroVid = video('hero', 'media/hero_reel.mp4');
-PROJECTS.forEach((p) => { video(p.id, `media/${p.id}.mp4`); p.poster = image(`media/${p.id}.jpg`); p.aspect = p.portrait ? 9 / 16 : 16 / 9; });
+PROJECTS.forEach((p) => { video(p.id, `media/${p.id}.mp4`, true); p.poster = image(`media/${p.id}.jpg`); p.aspect = p.portrait ? 9 / 16 : 16 / 9; });
 const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_holo.png';
-total++; Promise.all([document.fonts.load('900 40px BS'), document.fonts.load('700 40px BS')]).then(() => { tick(); dotCache.clear(); }, tick);
+total++; Promise.all([document.fonts.load('40px VT')]).then(() => { tick(); dotCache.clear(); }, tick);
 function playAll(list) { list.forEach((v) => v.paused && v.play().catch(() => {})); }
 
 document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.title} — ${p.cat}. ${p.brief}</li>`).join('');
@@ -180,9 +181,10 @@ document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.ti
 let regions = [];
 const SERIF = 'Georgia, "Times New Roman", serif';
 function font(px, kind = 'mono', weight = 700) {
-  const boost = kind === 'mono' && px <= 18 ? 1.22 : 1;
-  const z = Math.max(Math.round(px * S * boost), kind === 'mono' ? 11 : 12);
-  ctx.font = kind === 'bs' ? `${weight} ${z}px BS` : kind === 'serif' ? `${weight >= 600 ? 'bold' : 'normal'} ${z}px ${SERIF}` : `${weight} ${z}px ${MONO}`;
+  // one terminal face for everything; VT323 draws small for its size, so each role gets a boost
+  const boost = kind === 'bs' ? 1.12 : kind === 'serif' ? 1.2 : px <= 18 ? 1.5 : 1.3;
+  const z = Math.max(Math.round(px * S * boost), 14);
+  ctx.font = `400 ${z}px ${MONO}`;
 }
 // down-pointing hand, drawn as hard pixels
 const HAND = ['....##......', '...#..#.....', '...#..#.....', '...#..#####.', '...#..#.#..#', '.###..#.#..#', '#..#.......#', '#..........#', '#..........#', '.#........#.', '..#......#..', '..########..'].reverse();
@@ -199,10 +201,10 @@ function dotText(t, size, kind, weight, color) {
   if (dotCache.size > 120) dotCache.clear();
   const px = size * S, pad = Math.ceil(px * 0.3);
   const src = document.createElement('canvas'), sc = src.getContext('2d');
-  sc.font = kind === 'bs' ? `${weight} ${px}px BS` : `${weight} ${px}px ${MONO}`;
+  sc.font = kind === 'bs' ? `400 ${Math.round(px * 1.12)}px ${MONO}` : `${weight} ${px}px ${MONO}`;
   const w = Math.ceil(sc.measureText(t).width) + pad * 2, h = Math.ceil(px * 1.1) + pad * 2;
   src.width = w; src.height = h;
-  sc.font = kind === 'bs' ? `${weight} ${px}px BS` : `${weight} ${px}px ${MONO}`;
+  sc.font = kind === 'bs' ? `400 ${Math.round(px * 1.12)}px ${MONO}` : `${weight} ${px}px ${MONO}`;
   sc.fillStyle = '#fff'; sc.textBaseline = 'alphabetic'; sc.fillText(t, pad, pad + px * 0.88);
   const data = sc.getImageData(0, 0, w, h).data;
   const out = document.createElement('canvas'); out.width = w; out.height = h; const oc = out.getContext('2d');
@@ -327,9 +329,9 @@ sections.boot = {
     const c = document.createElement('canvas'); c.width = cols; c.height = rows; const x = c.getContext('2d');
     const words = W / H < 1.2 ? ['PRASHANT', 'SAWALE'] : ['PRASHANT SAWALE'];
     let fs = rows * (words.length > 1 ? 0.2 : 0.26);
-    x.font = `900 ${fs}px BS`; x.letterSpacing = Math.round(fs * 0.08) + 'px';
+    x.font = `${fs}px ${MONO}`; x.letterSpacing = Math.round(fs * 0.08) + 'px';
     const wmax = Math.max(...words.map((w) => x.measureText(w).width));
-    if (wmax > cols * 0.86) { fs *= cols * 0.86 / wmax; x.font = `900 ${fs}px BS`; x.letterSpacing = Math.round(fs * 0.08) + 'px'; }
+    if (wmax > cols * 0.86) { fs *= cols * 0.86 / wmax; x.font = `${fs}px ${MONO}`; x.letterSpacing = Math.round(fs * 0.08) + 'px'; }
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
     words.forEach((w, i) => x.fillText(w, cols / 2, rows * 0.46 + (i - (words.length - 1) / 2) * fs * 0.95));
     const d = x.getImageData(0, 0, cols, rows).data;
@@ -698,7 +700,7 @@ sections.project = (() => {
       ctx.fillStyle = '#000'; ctx.fillRect(mx, my, mw, mhh);
       // the video itself is composited at full resolution in the compose pass
       const U = composeMat.uniforms;
-      U.tVid.value = vids[p.id].tex; U.vRect.value.set(mx / W, 1 - (my + mhh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = v.readyState >= 2 ? a : 0;
+      const live = v.readyState >= 2 && vids[p.id].frame; U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mhh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = a;   // poster until the clip streams in
       box(mx - 8 * S, my - 8 * S, mw + 16 * S, mhh + 16 * S, { color: CYAN, lw: 2 });
       // ENHANCE: hover the footage to scan it with a magnifier, like an old photo analyser
       if (pointer.seen && hoverIn(mx, my, mw, mhh)) {
@@ -1234,11 +1236,12 @@ function drawChrome(a) {
 }
 
 // ------------------------------------------------------------------ resize
+let QUALITY = 1;   // render-resolution multiplier, tuned live from the frame rate (see perf in frame())
 function resize() {
   // Real device pixels for the 3D scene and the CRT pass; the 2D interface is drawn at
   // roughly 600 rows and scaled up by a whole number with no smoothing, so every letter
   // is made of hard, visible pixels like an old terminal.
-  const dpr = Math.min(devicePixelRatio || 1, MOBILE ? 2 : 2560 / innerWidth);
+  const dpr = Math.max(0.75, Math.min(devicePixelRatio || 1, MOBILE ? 1.6 : 2560 / innerWidth) * QUALITY);
   const DW = Math.round(innerWidth * dpr), DH = Math.round(innerHeight * dpr);
   PIX = Math.max(1, Math.round(DH / 600));
   CSSPX = dpr / PIX;
@@ -1323,9 +1326,20 @@ window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProjec
 if (new URLSearchParams(location.search).has('skip')) { cur = 'hero'; sections.hero.enter(null); sections.hero.from = 'work'; }
 { const q = new URLSearchParams(location.search), ss = q.get('s'); if (ss && sections[ss]) { cur = ss; sections[ss].enter?.(null); if (ss === 'project') sections.project.i = +q.get('p') || 0; if (ss === 'work' && q.get('p')) sections.work.setIdx(+q.get('p')); }
   if (q.has('warm')) setTimeout(() => { dbg.fixedDt = 1 / 30; for (let i = 0; i < 90; i++) frame(true); dbg.fixedDt = 0; }, 2500); }
+// watch the real frame time; if the page can't hold ~50 fps, render fewer pixels (the CRT look hides it)
+const pf = { acc: 0, n: 0, wait: 2.5 };
+function perf(raw) {
+  if (dbg.fixedDt || document.hidden || raw > 0.25) return;
+  pf.wait -= raw; if (pf.wait > 0) return;            // ignore the first seconds (loading, shader compile)
+  pf.acc += raw; pf.n++;
+  if (pf.acc < 1.5) return;
+  const avg = pf.acc / pf.n; pf.acc = 0; pf.n = 0;
+  const q = avg > 1 / 45 ? Math.max(0.5, QUALITY * 0.8) : avg < 1 / 58 && QUALITY < 1 ? Math.min(1, QUALITY * 1.1) : QUALITY;
+  if (Math.abs(q - QUALITY) > 0.01) { QUALITY = q; resize(); pf.wait = 1; }
+}
 function frame(manual) {
   const t0 = performance.now();
-  const rawDt = clock.getDelta(); const dt = dbg.fixedDt || Math.min(rawDt, 1 / 20); time += dt;
+  const rawDt = clock.getDelta(); perf(rawDt); const dt = dbg.fixedDt || Math.min(rawDt, 1 / 20); time += dt;
   if (rawDt > 0) fpsS = lerp(fpsS, 1 / rawDt, 0.05);
   regions = []; wantPointer = false;
   let active = cur, tin = 1, tout = 0, uiA = 1, decay = REDUCED ? 0 : 0.2, power = 1;
