@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as O from './objects.js';
 import { PROJECTS } from './data.js';
+import { SFX, unlock, isMuted, setMuted, level as audioLevel } from './audio.js';
 
 const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
 await Promise.race([document.fonts.load('40px VT'), new Promise((r) => setTimeout(r, 1500))]);
@@ -39,27 +40,32 @@ const VS = 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,
 const composeMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
   uniforms: { tScene: { value: null }, tUI: { value: uiTex }, tPrev: { value: null }, decay: { value: 0.5 }, flash: { value: 0 },
-    tVid: { value: null }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
+    tVid: { value: null }, tBA: { value: null }, baSplit: { value: -1 }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tScene, tUI, tPrev, tVid; uniform float decay, flash, vAmt, lZ, lAmt; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
+    uniform sampler2D tScene, tUI, tPrev, tVid, tBA; uniform float decay, flash, vAmt, lZ, lAmt, baSplit; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
     vec3 vid(vec2 q){ return pow(texture2D(tVid,q).rgb,vec3(1./2.2)); }
+    vec3 vid2(vec2 q){ return pow(texture2D(tBA,q).rgb,vec3(1./2.2)); }
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
       vec3 s=pow(aces(texture2D(tScene,vUv).rgb*1.05),vec3(1./2.2));
       vec4 u=texture2D(tUI,vUv);
-      vec3 c=mix(s,u.rgb,u.a);
-      // project player, drawn here at full resolution (the 2D layer is low-res pixels)
+      // project player / channel / before-after frame, drawn here at full resolution, UNDER the 2D layer
       vec2 vs=vRect.zw-vRect.xy, q=(vUv-vRect.xy)/vs;
-      if(vAmt>0.&&q.x>0.&&q.x<1.&&q.y>0.&&q.y<1.) c=mix(c,vid(q),vAmt);
+      if(vAmt>0.&&q.x>0.&&q.x<1.&&q.y>0.&&q.y<1.){
+        vec3 v=vid(q);
+        if(baSplit>=0.&&q.x<baSplit) v=vid2(q);          // left of the scan line: the raw frame
+        s=mix(s,v,vAmt);
+      }
       vec2 ls=lRect.zw-lRect.xy, q2=(vUv-lRect.xy)/ls;
       if(lAmt>0.&&q2.x>0.&&q2.x<1.&&q2.y>0.&&q2.y<1.){
         vec2 src=lC+(q2-.5)*ls/vs/lZ;
         vec3 z=vid(clamp(src,0.,1.));
         vec2 g=abs(fract(q2*vec2(8.,6.))-.5);
         z+=vec3(1.,.6,.25)*.12*step(.48,max(g.x,g.y));
-        c=mix(c,z*vec3(1.05,.98,.9),lAmt);
+        s=mix(s,z*vec3(1.05,.98,.9),lAmt);
       }
+      vec3 c=mix(s,u.rgb,u.a);
       c+=flash;
       vec3 p=texture2D(tPrev,vUv).rgb;
       c=max(c,p*decay);                       // phosphor afterglow
@@ -68,16 +74,18 @@ const composeMat = new THREE.ShaderMaterial({
 });
 const crtMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
-  uniforms: { tDiffuse: { value: null }, tUI: { value: uiTex }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
+  uniforms: { dg: { value: 0 }, tDiffuse: { value: null }, tUI: { value: uiTex }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse, tUI; uniform vec2 res, dev; uniform float time, chroma, power, pix; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tUI; uniform vec2 res, dev; uniform float time, chroma, power, pix, dg; varying vec2 vUv;
     float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
     float rbox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
     vec3 tap(vec2 uv, vec2 off){ return vec3(texture2D(tDiffuse,uv+off).r, texture2D(tDiffuse,uv).g, texture2D(tDiffuse,uv-off).b); }
     void main(){
       vec2 cc0=vUv-.5; float d=dot(cc0,cc0);
       vec2 uv=vUv+cc0*d*${CURVE.toFixed(3)};
+      // DEGAUSS: the coil shakes the beam, colours swirl, then it all settles
+      uv+=dg*vec2(sin(uv.y*22.+time*35.)*.014+sin(uv.y*7.-time*9.)*.01, cos(uv.x*17.+time*29.)*.008);
       // rare horizontal tracking wobble, like a real tube losing sync for a moment
       float roll=fract(time*.07);
       float tear=smoothstep(.012,0.,abs(uv.y-roll))*step(.82,fract(sin(floor(time*.07)*91.7)*437.));
@@ -109,6 +117,7 @@ const crtMat = new THREE.ShaderMaterial({
       // rolling refresh bar and mains flicker
       c*=1.+.04*smoothstep(.08,0.,abs(fract(uv.y*.5-time*.12)-.5))+.01*sin(time*120.);
       c+=tear*.06;
+      c+=dg*.38*(.5+.5*cos(6.2832*(length(cc)*2.6-time*1.6+vec3(0.,.33,.67))));
       // glass: vignette, inner bezel shadow, soft reflection top-left
       c*=1.-dot(cc,cc)*.75*(1.-tx*.7);
       c*=smoothstep(-34.,-6.,edge)*.35+.65;
@@ -163,10 +172,10 @@ const orig = (() => {
 function openOriginal(p, src) {
   orig.title.textContent = p.title + '  ·  original';
   orig.vid.src = src.currentSrc || src.src; orig.vid.currentTime = src.currentTime || 0; orig.vid.muted = false;
-  orig.wrap.style.display = 'flex'; origOpen = true; src.pause();
+  orig.wrap.style.display = 'flex'; origOpen = true; src.pause(); SFX.duck(true);
   orig.vid.play().catch(() => { orig.vid.muted = true; orig.vid.play().catch(() => {}); });
 }
-function closeOriginal() { orig.vid.pause(); orig.vid.removeAttribute('src'); orig.vid.load(); orig.wrap.style.display = 'none'; origOpen = false; }
+function closeOriginal() { orig.vid.pause(); orig.vid.removeAttribute('src'); orig.vid.load(); orig.wrap.style.display = 'none'; origOpen = false; SFX.duck(false); }
 const texLoader = new THREE.TextureLoader();
 function image(src) { total++; const t = texLoader.load(src, tick, undefined, tick); t.colorSpace = THREE.SRGBColorSpace; return t; }
 const heroVid = video('hero', 'media/hero_reel.mp4');
@@ -267,14 +276,15 @@ let wantPointer = false;
 
 // ------------------------------------------------------------------ sections
 const sections = {};
-const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact', 'void'];
+const order = ['hero', 'work', 'tv', 'process', 'about', 'interlude', 'trick', 'contact', 'void'];
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
-let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0;
+let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0, degaussV = 0;
 
 function go(to, opts = {}) {
   if (trans || swap || to === cur || !sections[to]) return;
   trans = { from: cur, to, t: 0, dur: opts.dur || (REDUCED ? 0.5 : 1.25), dir: order.indexOf(to) >= order.indexOf(cur) ? 1 : -1 };
   sections[to].enter?.(trans);
+  SFX.thunk();
   if (!REDUCED) { transRain.burst(); transRain2.burst(); }
 }
 function step(dir) { const i = order.indexOf(cur); if (i < 0) return; const j = i + dir; if (j >= 0 && j < order.length) go(order[j]); }
@@ -326,7 +336,7 @@ function makeRain(cell = 15) {
 }
 const transRain = makeRain(12), transRain2 = makeRain(17);   // two layers of different glyph size = dense rain
 // each section's phosphor colour; the transition rain turns from one to the next, column by column
-const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
+const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], tv: [255, 179, 71], process: [127, 214, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
 const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
 
 // ---------------- BOOT: Matrix-style loader. Typed lines, then digital rain that
@@ -352,7 +362,7 @@ sections.boot = {
   // intro runs faster than real time, and faster still for someone who has seen it before
   speed: (() => { try { return localStorage.getItem('ps_seen') ? 2.8 : 1.6; } catch (_) { return 1.6; } })(),
   skip() { if (this.t > 0.15 && !swap) startSwap('hero'); },
-  enter() { if (this.t === 0) return; Object.assign(this, { t: 0, shown: 0, lockT: -1, mask: null, rain: makeRain(), speed: 2.8 }); },
+  enter() { if (this.t === 0) return; SFX.musicBack(); Object.assign(this, { t: 0, shown: 0, lockT: -1, mask: null, rain: makeRain(), speed: 2.8 }); },
   update(dt) {
     // typed lines run fast; once the rain starts forming the name, slow to near real time so it can be seen
     dt *= this.t < 1.6 ? this.speed : Math.min(this.speed, 1.05); this.t += dt;
@@ -712,7 +722,6 @@ sections.project = (() => {
       if (narrow) { mhh = H * (p.portrait ? (PORTRAIT ? 0.34 : 0.4) : 0.34) * this.fit; mw = p.portrait ? mhh * 9 / 16 : Math.min(W * 0.88, mhh * 16 / 9); mhh = p.portrait ? mhh : mw * 9 / 16; }
       else if (p.portrait) { mhh = H * 0.7; mw = mhh * 9 / 16; }
       else { mw = Math.min(W * 0.6, H * 0.68 * 16 / 9); mhh = mw * 9 / 16; }
-      ctx.fillStyle = '#000'; ctx.fillRect(mx, my, mw, mhh);
       // the video itself is composited at full resolution in the compose pass
       const U = composeMat.uniforms;
       const live = v.readyState >= 2 && vids[p.id].frame; U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mhh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = a;   // poster until the clip streams in
@@ -794,6 +803,174 @@ sections.project = (() => {
     },
     onWheel() { return true; },
     onKey(e) { if (e.key === 'Escape') { go('work', { dur: 0.8 }); return true; } return false; },
+  };
+})();
+
+// ---------------- shared: a small boxed HUD-style button (thumb-sized on phones)
+function hudButton(label, x, y, onClick, { size = 14, color = DIM, align = 'right', active = false, id = label } = {}) {
+  font(size); const w = ctx.measureText(label).width + 22 * S, h = Math.max(30 * S, MOBILE ? 40 * CSSPX : 0);
+  const x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x, y0 = y - h / 2, hov = hoverIn(x0, y0, w, h);
+  ctx.fillStyle = active ? 'rgba(255,179,71,.16)' : hov ? 'rgba(166,235,255,.14)' : 'rgba(0,6,10,.6)'; ctx.fillRect(x0, y0, w, h);
+  box(x0, y0, w, h, { color: hov ? '#fff' : color, lw: 1.5 });
+  text(label, x0 + w / 2, y + 5 * S, { size, align: 'center', color: hov ? '#fff' : color });
+  const pad = MOBILE ? 6 * CSSPX : 0; region(x0 - pad, y0 - pad, w + 2 * pad, h + 2 * pad, onClick, id);
+  return w;
+}
+
+// ---------------- ON AIR: flip through the reel like TV channels
+const noiseFrames = [0, 1, 2].map(() => {
+  const c = document.createElement('canvas'); c.width = 240; c.height = 150; const x = c.getContext('2d'), im = x.createImageData(240, 150);
+  for (let i = 0; i < im.data.length; i += 4) { const v = Math.random() * 255 | 0; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
+  x.putImageData(im, 0, 0); return c;
+});
+sections.tv = (() => {
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x030305);
+  const camera = persp();
+  let ch = 0, stat = 0, osd = 0, idle = 0, auto = true, drag = null;
+  const setCh = (n, manual = true) => {
+    const k = ((n % PROJECTS.length) + PROJECTS.length) % PROJECTS.length; if (k === ch && stat > 0) return;
+    vids[PROJECTS[ch].id].v.pause(); ch = k; stat = 0.42; osd = 3; SFX.static(); if (manual) { auto = false; idle = 0; }
+  };
+  return {
+    scene, camera,
+    enter() { stat = 0.5; osd = 3; idle = 0; auto = true; },
+    update(dt) {
+      stat = Math.max(0, stat - dt); osd = Math.max(0, osd - dt); idle += dt;
+      if (auto && idle > 7) { idle = 0; setCh(ch + 1, false); }
+      if (!auto && idle > 14) auto = true;       // left alone long enough: start surfing again
+      if (cur === 'tv' || trans?.to === 'tv') playAll([vids[PROJECTS[ch].id].v]);
+    },
+    drawUI(a) {
+      const p = PROJECTS[ch], v = vids[p.id].v;
+      ctx.save(); ctx.globalAlpha = a;
+      // the picture: as large as the screen allows
+      const top = PORTRAIT ? H * 0.2 : H * 0.13, avH = PORTRAIT ? H * 0.4 : H * 0.66, avW = PORTRAIT ? W * 0.94 : W * 0.9;
+      const asp = p.portrait ? 9 / 16 : 16 / 9; let vh = avH, vw = vh * asp; if (vw > avW) { vw = avW; vh = vw / asp; }
+      const vx = W / 2 - vw / 2, vy = PORTRAIT ? H * 0.42 - vh / 2 : top + (avH - vh) / 2;
+      const U = composeMat.uniforms, live = v.readyState >= 2 && vids[p.id].frame;
+      U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(vx / W, 1 - (vy + vh) / H, (vx + vw) / W, 1 - vy / H);
+      U.vAmt.value = a * (1 - Math.min(1, stat / 0.3));
+      // static between channels
+      if (stat > 0) {
+        ctx.save(); ctx.imageSmoothingEnabled = false; ctx.globalAlpha *= Math.min(1, stat / 0.25);
+        ctx.drawImage(noiseFrames[(time * 30 | 0) % 3], vx, vy, vw, vh);
+        ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(vx, vy + ((time * 3) % 1) * vh, vw, 18 * S);
+        ctx.restore();
+      }
+      box(vx - 6 * S, vy - 6 * S, vw + 12 * S, vh + 12 * S, { color: 'rgba(255,179,71,.55)', lw: 1.5 });
+      // on-screen display, like an old set
+      const oa = Math.min(1, 0.35 + osd);
+      ctx.save(); ctx.globalAlpha *= oa;
+      const oz = PORTRAIT && vh < H * 0.3 ? 0.6 : 1;
+      ctx.save(); ctx.translate(vx, vy); ctx.scale(oz, oz); ctx.translate(-vx, -vy);
+      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(vx + 10 * S, vy + 10 * S, 170 * S, 98 * S);
+      text('CH ' + String(ch + 1).padStart(2, '0'), vx + 22 * S, vy + 60 * S, { size: 58, color: '#7dff9c', glow: 22 });
+      text(auto ? '● AUTO SURF' : '■ MANUAL', vx + 24 * S, vy + 96 * S, { size: 14, color: auto ? '#ff6b6b' : DIM });
+      ctx.restore(); ctx.restore();
+      // lower third
+      const ly = vy + vh - 26 * S;
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(vx, ly - 58 * S, vw, 70 * S);
+      text(p.title, vx + 22 * S, ly - 20 * S, { size: 34, kind: 'bs', color: '#ffffff', fit: vw * 0.6 });
+      text(p.cat, vx + 22 * S, ly + 4 * S, { size: 15, color: AMBER, fit: vw * 0.6 });
+      // headline + controls
+      if (PORTRAIT) { text('ON AIR', W / 2, H * 0.14, { size: 44, kind: 'bs', align: 'center', color: AMBER, glow: 18 }); text('flip through the reel like TV channels', W / 2, H * 0.14 + 34 * S, { size: 16, align: 'center', color: DIM }); }
+      else text('ON AIR  ·  CHANNEL SURF THE REEL', W / 2, H * 0.095, { size: 24, align: 'center', color: AMBER, glow: 14 });
+      const cy = vy + vh + (PORTRAIT ? 52 : 44) * S;
+      const bw = PORTRAIT ? W * 0.27 : 150 * S, bh = Math.max(48 * S, MOBILE ? 48 * CSSPX : 0);
+      [[-1, '◀ CH'], [1, 'CH ▶']].forEach(([d, l]) => {
+        const x = d < 0 ? W / 2 - (PORTRAIT ? W * 0.44 : 250 * S) : W / 2 + (PORTRAIT ? W * 0.44 : 250 * S) - bw, hov = hoverIn(x, cy - bh / 2, bw, bh);
+        if (hov) { ctx.fillStyle = 'rgba(255,179,71,.14)'; ctx.fillRect(x, cy - bh / 2, bw, bh); }
+        box(x, cy - bh / 2, bw, bh, { color: hov ? '#fff' : AMBER, lw: 2 });
+        text(l, x + bw / 2, cy + 7 * S, { size: 20, align: 'center', color: hov ? '#fff' : AMBER });
+        region(x, cy - bh / 2, bw, bh, () => { SFX.tick(); setCh(ch + d); }, d < 0 ? 'ch-prev' : 'ch-next');
+      });
+      { // open the channel's project page
+        const l = '▶ WATCH', bw2 = PORTRAIT ? W * 0.3 : 170 * S, x = W / 2 - bw2 / 2, hov = hoverIn(x, cy - bh / 2, bw2, bh);
+        ctx.fillStyle = hov ? 'rgba(109,255,156,.3)' : 'rgba(109,255,156,.14)'; ctx.fillRect(x, cy - bh / 2, bw2, bh);
+        box(x, cy - bh / 2, bw2, bh, { color: GREEN, lw: 2 });
+        text(l, W / 2, cy + 7 * S, { size: 20, align: 'center', color: GREEN });
+        region(x, cy - bh / 2, bw2, bh, () => openProject(ch), 'ch-open');
+      }
+      // channel presets 01..08
+      const py = cy + (PORTRAIT ? 58 : 50) * S, pw = Math.min(46 * S, W * 0.9 / PROJECTS.length - 6 * S);
+      PROJECTS.forEach((_, i) => {
+        const x = W / 2 + (i - (PROJECTS.length - 1) / 2) * (pw + 6 * S) - pw / 2, on = i === ch;
+        ctx.fillStyle = on ? 'rgba(255,179,71,.85)' : 'rgba(0,6,10,.6)'; ctx.fillRect(x, py - 15 * S, pw, 30 * S);
+        box(x, py - 15 * S, pw, 30 * S, { color: on ? AMBER : DIM, lw: 1 });
+        text(String(i + 1).padStart(2, '0'), x + pw / 2, py + 5 * S, { size: 14, align: 'center', color: on ? '#140a00' : DIM });
+        region(x, py - 18 * S, pw, 36 * S, () => { SFX.tick(); setCh(i); }, 'preset:' + i);
+      });
+      text(PORTRAIT ? 'swipe the picture sideways to change channel' : '←  →  keys  ·  drag the picture sideways', W / 2, py + 40 * S, { size: PORTRAIT ? 15 : 13, align: 'center', color: DIM });
+      this.cy = PORTRAIT ? Math.max(py + 96 * S, H * 0.8) : py + 76 * S;
+      ctx.restore();
+    },
+    cueY() { return this.cy; },
+    onDown() { drag = { x: pointer.px }; },
+    onUp() { if (!drag) return; const dx = (pointer.px - drag.x) / CSSPX; drag = null; if (Math.abs(dx) > 50) setCh(ch + (dx < 0 ? 1 : -1)); },
+    onKey(e) { if (e.key === 'ArrowRight') { setCh(ch + 1); return true; } if (e.key === 'ArrowLeft') { setCh(ch - 1); return true; } if (e.key === 'Enter') { openProject(ch); return true; } return false; },
+  };
+})();
+
+// ---------------- BEHIND THE FRAME: drag a scan line across raw vs finished frames
+const BA = [
+  { raw: 'media/ba/scba2_raw.jpg', fin: 'media/ba/scba2_final.jpg', shot: 'THE MASK', note: 'Raw shot: an unreadable label burned into the footage. Final: label painted out, replaced by a clean, accurate callout.' },
+  { raw: 'media/ba/scba3_raw.jpg', fin: 'media/ba/scba3_final.jpg', shot: 'THE WALK-IN', note: 'Raw shot: garbled label and a corner watermark. Final: clean plate, teal/warm grade and a title built on top.' },
+  { raw: 'media/ba/scba1_raw.jpg', fin: 'media/ba/scba1_final.jpg', shot: 'THE HOSE', note: 'Raw shot: a stray label and a watermark baked into the picture. Final: cleaned frame by frame, graded and retimed.' },
+];
+const lazyTex = (src) => { const t = texLoader.load(src); t.colorSpace = THREE.SRGBColorSpace; return t; };
+sections.process = (() => {
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x020409);
+  const camera = persp();
+  let k = 0, split = 0.5, drag = false, idleT = 0, tex = null;
+  const load = () => { if (!tex) tex = BA.map((b) => ({ raw: lazyTex(b.raw), fin: lazyTex(b.fin) })); };
+  let frame = [0, 0, 1, 1];
+  return {
+    scene, camera,
+    enter() { load(); idleT = 0; },
+    update(dt) {
+      load(); idleT += dt;
+      if (drag && pointer.down) { split = clamp01((pointer.px - frame[0]) / frame[2]); idleT = 0; }
+      else if (idleT > 2.5) split = 0.5 + Math.sin((idleT - 2.5) * 1.1) * 0.38;   // left alone: the line sweeps by itself
+    },
+    drawUI(a) {
+      ctx.save(); ctx.globalAlpha = a;
+      const b = BA[k];
+      // frame (9:16 shots)
+      const fh = PORTRAIT ? H * 0.5 : H * 0.72, fw = fh * 9 / 16, fx = PORTRAIT ? W / 2 - fw / 2 : W * 0.62 - fw / 2, fy = PORTRAIT ? H * 0.13 : H * 0.14;
+      frame = [fx, fy, fw, fh];
+      const U = composeMat.uniforms;
+      U.tVid.value = tex[k].fin; U.tBA.value = tex[k].raw; U.baSplit.value = split; U.vAmt.value = a;
+      U.vRect.value.set(fx / W, 1 - (fy + fh) / H, (fx + fw) / W, 1 - fy / H);
+      box(fx - 6 * S, fy - 6 * S, fw + 12 * S, fh + 12 * S, { color: CYAN, lw: 2 });
+      // the scan line + handle
+      const lx = fx + split * fw;
+      ctx.fillStyle = 'rgba(234,255,240,.95)'; ctx.fillRect(lx - 1.5 * S, fy, 3 * S, fh);
+      ctx.save(); ctx.globalAlpha *= 0.35; ctx.fillStyle = GREEN; ctx.fillRect(lx - 7 * S, fy, 14 * S, fh); ctx.restore();
+      const hy = fy + fh / 2, hr = 26 * S;
+      ctx.fillStyle = 'rgba(0,10,6,.85)'; ctx.fillRect(lx - hr, hy - hr * 0.7, hr * 2, hr * 1.4); box(lx - hr, hy - hr * 0.7, hr * 2, hr * 1.4, { color: GREEN, lw: 2 });
+      text('◀▶', lx, hy + 7 * S, { size: 18, align: 'center', color: GREEN });
+      text('RAW', fx + 12 * S, fy + 28 * S, { size: 16, color: '#ff8a7a', glow: 10 });
+      text('FINAL', fx + fw - 12 * S, fy + 28 * S, { size: 16, align: 'right', color: GREEN, glow: 10 });
+      // text column / block
+      const tx = PORTRAIT ? W * 0.07 : W * 0.08, tw = PORTRAIT ? W * 0.86 : W * 0.34;
+      let y = PORTRAIT ? fy + fh + 50 * S : H * 0.24;
+      if (!PORTRAIT) { text('C:\\> behind_the_frame', tx, y - 70 * S, { size: 17, color: GREEN }); y = wrap('BEHIND THE FRAME', tx, y, tw, 70 * S, { size: 76, kind: 'bs', color: '#eaf9ff', glow: 24 }) - 10 * S; }
+      else text('BEHIND THE FRAME', W / 2, H * 0.1, { size: 34, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 18 });
+      y = wrap('SCBA Explainer  ·  shot ' + (k + 1) + ' of ' + BA.length + ': ' + b.shot, tx, y, tw, 30 * S, { size: 19, color: CYAN }) + 4 * S;
+      y = wrap(b.note, tx, y, tw, (PORTRAIT ? 26 : 30) * S, { size: PORTRAIT ? 16 : 18, color: DIM }) + 14 * S;
+      // shot tabs
+      let bx = tx;
+      BA.forEach((_, i) => { bx += hudButton('SHOT ' + String(i + 1).padStart(2, '0'), bx, y + 10 * S, () => { SFX.tick(); k = i; split = 0.5; idleT = 0; },
+        { size: 15, align: 'left', color: i === k ? AMBER : DIM, active: i === k, id: 'shot:' + i }) + 10 * S; });
+      if (!PORTRAIT) text('drag the line across the picture', tx, y + 62 * S, { size: 14, color: DIM });
+      this.cy = PORTRAIT ? Math.min(y + 92 * S, H - 92 * S) : null;
+      ctx.restore();
+    },
+    cueY() { return this.cy; },
+    onDown() { const [fx, fy, fw, fh] = frame; if (hoverIn(fx - 30 * S, fy, fw + 60 * S, fh)) { drag = true; idleT = 0; } },
+    onUp() { drag = false; },
+    busyDrag() { return drag; },
+    onKey(e) { if (e.key === 'ArrowRight') { k = (k + 1) % BA.length; return true; } if (e.key === 'ArrowLeft') { k = (k + BA.length - 1) % BA.length; return true; } return false; },
   };
 })();
 
@@ -1057,7 +1234,7 @@ sections.void = (() => {
   const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
   const ENDS = ['panic'];   // the user's pick: kernel panic only (warp, wormhole and singularity drawings kept below, unused)
   const MSG = { warp: 'HYPERSPACE JUMP ENGAGED', panic: 'PRASH-OS KERNEL PANIC', wormhole: 'ENTERING WORMHOLE', singularity: 'SINGULARITY DETECTED' };
-  let state = 'idle', st = 0, end = 'panic', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null, latch = -1;
+  let beeps = 0, state = 'idle', st = 0, end = 'panic', cap = 0, abortT = -9, wiggle = 0, hold = 0, dropT = -9, plate = null, latch = -1;
   let pts = [];
   const pick = () => {
     let last = ''; try { last = localStorage.getItem('ps_end') || ''; } catch (_) { /* private mode */ }
@@ -1065,7 +1242,7 @@ sections.void = (() => {
     try { localStorage.setItem('ps_end', e); } catch (_) { /* private mode */ }
     return e;
   };
-  const press = () => { if (state !== 'idle') return; state = 'count'; st = time; end = pick(); flashV = 0.4; hold = 0; };
+  const press = () => { if (state !== 'idle') return; state = 'count'; st = time; end = pick(); flashV = 0.4; hold = 0; SFX.charge(0); SFX.beep(81, 0.18); beeps = 1; };
   const abort = () => { if (state !== 'count') return; state = 'idle'; abortT = time; };
   const seedPts = () => { pts = Array.from({ length: 420 }, () => ({ a: Math.random() * 7, r: Math.random(), z: Math.random(), c: (Math.random() * 3) | 0, ch: rg() })); };
   return {
@@ -1075,13 +1252,15 @@ sections.void = (() => {
     update(dt) {
       stars.rotation.z += dt * (state === 'fx' && end === 'warp' ? 0.6 : 0.02);
       camera.position.z = state === 'fx' && end === 'warp' ? Math.max(-20, 5 - Math.pow(time - st, 2) * 6) : 5;
-      if (state === 'count' && time - st > 3) { state = 'fx'; st = time; flashV = 0.8; }
+      if (state === 'count' && time - st >= beeps && beeps < 3) { beeps++; SFX.beep(81, 0.18); }
+      if (state === 'count' && time - st > 3) { state = 'fx'; st = time; flashV = 0.8; SFX.crash(); }
       if (state === 'fx' && time - st > 3.6 && !swap) { state = 'done'; flashV = 1; startSwap('boot'); }
       wiggle = Math.max(0, wiggle - dt);
       // holding the plate charges it; letting go drains it
       const inside = plate && hoverIn(plate[0], plate[1], plate[2], plate[3]);
       if (pointer.down && inside && latch !== pointer.t0 && performance.now() - pointer.t0 < 400) latch = pointer.t0;   // this touch started on the plate
       const over = plate && pointer.down && (inside || (MOBILE && latch === pointer.t0));   // phones: a drifting thumb keeps charging
+      SFX.charge(state === 'idle' && hold > 0.02 && cur === 'void' ? hold : 0);
       if (state === 'idle') { if (over) { hold += dt / 1.5; if (hold >= 1) press(); } else if (hold > 0) { if (hold > 0.25 && !pointer.down) dropT = time; hold = Math.max(0, hold - dt * 2.5); } }
     },
     drawUI(a) {
@@ -1189,8 +1368,14 @@ sections.void = (() => {
 
 // ------------------------------------------------------------------ chrome: header + side pager
 // Thin instrument layer: crop marks, section tag, timecode, live readouts.
-const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
+const hudNames = { hero: 'HOME', work: 'SELECTED WORK', tv: 'ON AIR', process: 'BEHIND THE FRAME', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
 let fpsS = 60;
+// sound on/off + DEGAUSS, bottom right on every page
+function audioButtons(m, by) {
+  const yb = PORTRAIT ? H - m - 22 * S : by - 50 * S, xr = W - m - (PORTRAIT ? 4 : 30) * S, fs = PORTRAIT ? 15 : 13;
+  const w1 = hudButton(isMuted() ? '♪ SOUND OFF' : '♪ SOUND ON', xr, yb, () => setMuted(!isMuted()), { size: fs, color: isMuted() ? DIM : GREEN, id: 'sound' });
+  hudButton('DEGAUSS', xr - w1 - 10 * S, yb, () => { degaussV = 1; SFX.degauss(); flashV = Math.max(flashV, 0.25); }, { size: fs, color: AMBER, id: 'degauss' });
+}
 function drawHUD() {
   const m = W * 0.03, L = 22 * S, lw = Math.max(1, Math.round(2 * S));
   ctx.fillStyle = 'rgba(166,235,255,.55)';
@@ -1198,13 +1383,14 @@ function drawHUD() {
     ctx.fillRect(sx > 0 ? x : x - L, y - (sy > 0 ? 0 : lw), L, lw); ctx.fillRect(x - (sx > 0 ? 0 : lw), sy > 0 ? y : y - L, lw, L);
   });
   const i = order.indexOf(cur);
-  if (PORTRAIT) { const f = Math.floor(time * 25); if (Math.floor(time * 1.4) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillRect(Math.round(m + 4 * S), Math.round(H - m - 20 * S), 5, 5); } text('REC  ' + String(Math.floor(f / 25) % 60).padStart(2, '0') + ':' + String(f % 25).padStart(2, '0'), m + 34 * S, H - m - 12 * S, { size: 14, color: AMBER }); return; }
+  if (PORTRAIT) { const f = Math.floor(time * 25); if (Math.floor(time * 1.4) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillRect(Math.round(m + 4 * S), Math.round(H - m - 20 * S), 5, 5); } text('REC  ' + String(Math.floor(f / 25) % 60).padStart(2, '0') + ':' + String(f % 25).padStart(2, '0'), m + 34 * S, H - m - 12 * S, { size: 14, color: AMBER }); audioButtons(m, 0); return; }
   text('[' + String(i + 1).padStart(2, '0') + '] ' + (hudNames[cur] || ''), W * 0.05, 52 * S + 50 * S, { size: 14, color: AMBER });
   const f = Math.floor(time * 25), tc = [Math.floor(f / 90000) % 24, Math.floor(f / 1500) % 60, Math.floor(f / 25) % 60, f % 25].map((n) => String(n).padStart(2, '0')).join(':');
   const by = H - m - 10 * S;
   if (Math.floor(time * 1.4) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillRect(Math.round(m + 30 * S), Math.round(by - 11 * S), Math.max(3, Math.round(9 * S)), Math.max(3, Math.round(9 * S))); }
   text('REC   TC ' + tc, m + 48 * S, by, { size: 14, color: AMBER });
-  text(Math.round(fpsS) + ' FPS  ·  ' + crtMat.uniforms.dev.value.x + '×' + crtMat.uniforms.dev.value.y + '  ·  CH ' + String(i + 1).padStart(2, '0'), W - m - 30 * S, by, { size: 14, color: DIM, align: 'right' });
+  text(Math.round(fpsS) + ' FPS  ·  ' + crtMat.uniforms.dev.value.x + '×' + crtMat.uniforms.dev.value.y + '  ·  PG ' + String(i + 1).padStart(2, '0'), W - m - 30 * S, by, { size: 14, color: DIM, align: 'right' });
+  audioButtons(m, by);
   ctx.save(); ctx.translate(m + 12 * S, H / 2); ctx.rotate(-Math.PI / 2);
   text('PRASH-OS v2.6  //  MOTION PORTFOLIO  //  2026', 0, 0, { size: 12, color: 'rgba(255,179,71,.4)', align: 'center' });
   ctx.restore();
@@ -1212,7 +1398,7 @@ function drawHUD() {
 // "what's next" cue at the bottom of every section: tells phone users to swipe up, desktop users to scroll.
 // It is also a button. On Work it turns amber once the visitor reaches the last project.
 const MAILTO = 'mailto:prashantsawale81@gmail.com?subject=' + encodeURIComponent('Project enquiry via your portfolio');
-const nextNames = { work: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
+const nextNames = { work: 'ON AIR', tv: 'BEHIND THE FRAME', process: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
 function drawNextCue(a) {
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
   const last = cur === 'work' && sections.work.atEnd?.();
@@ -1311,6 +1497,7 @@ canvas.addEventListener('pointerdown', (e) => {
   playAll([heroVid.v]);
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => addEventListener(t, () => { if (!isMuted()) unlock(); }, { capture: true, passive: true }));
 canvas.addEventListener('pointercancel', () => { pointer.down = false; sections[cur].onUp?.(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerup', (e) => {
@@ -1318,9 +1505,9 @@ canvas.addEventListener('pointerup', (e) => {
   if (cur === 'boot') { sections.boot.skip(); return; }
   if (trans || !wasDown) return;
   if (menuOpen) { if (pointer.moved < (e.pointerType === 'touch' ? 30 : 7)) { const r = regions.slice().reverse().find((r) => hoverIn(r.x, r.y, r.w, r.h)); if (r) r.onClick(); else menuOpen = false; } return; }
-  const s = sections[cur]; s.onUp?.();
+  const s = sections[cur], held = s.busyDrag?.(); s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
-  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project' && !(cur === 'void' && sections.void.charging?.())) step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project' && !held && !(cur === 'void' && sections.void.charging?.())) step(dy < 0 ? 1 : -1); return; }
   const quick = performance.now() - pointer.t0 < 450;
   if (e.pointerType === 'touch' && Math.hypot(dx, dy) > (quick ? 30 : 22)) return;   // a real drag is never a tap
   const tapSlop = e.pointerType === 'touch' ? (quick ? 30 : 22) : 7;
@@ -1359,7 +1546,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { audioLevel, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
@@ -1410,7 +1597,7 @@ function frame(manual) {
   renderer.render(sec.scene, sec.camera);
 
   ctx.clearRect(0, 0, W, H);
-  composeMat.uniforms.vAmt.value = 0; composeMat.uniforms.lAmt.value = 0;
+  composeMat.uniforms.vAmt.value = 0; composeMat.uniforms.lAmt.value = 0; composeMat.uniforms.baSplit.value = -1;
   sec.drawUI(uiA);
   if (active !== 'boot') drawChrome(trans || swap ? uiA : 1);
   // section changes pass through a burst of digital rain
@@ -1428,7 +1615,8 @@ function frame(manual) {
   composeMat.uniforms.flash.value = flashV;
   quad.material = composeMat; renderer.setRenderTarget(rtA); renderer.render(quadScene, quadCam);
   crtMat.uniforms.tDiffuse.value = rtA.texture; crtMat.uniforms.time.value = time; crtMat.uniforms.power.value = power;
-  crtMat.uniforms.chroma.value = 0.35 + (trans ? 3 : 0) + lastVel * 1.5;
+  crtMat.uniforms.chroma.value = 0.35 + (trans ? 3 : 0) + lastVel * 1.5 + degaussV * 6;
+  degaussV *= Math.exp(-dt * 1.7); if (degaussV < 0.003) degaussV = 0; crtMat.uniforms.dg.value = degaussV;
   quad.material = crtMat; renderer.setRenderTarget(null); renderer.render(quadScene, quadCam);
   [rtA, rtB] = [rtB, rtA];
 
