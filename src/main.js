@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as O from './objects.js';
 import { PROJECTS } from './data.js';
-import { SFX, unlock, isMuted, setMuted, level as audioLevel } from './audio.js';
+import { SFX, unlock, isMuted, setMuted, setScene, level as audioLevel } from './audio.js';
 
 const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
 await Promise.race([document.fonts.load('40px VT'), new Promise((r) => setTimeout(r, 1500))]);
@@ -40,22 +40,19 @@ const VS = 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,
 const composeMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
   uniforms: { tScene: { value: null }, tUI: { value: uiTex }, tPrev: { value: null }, decay: { value: 0.5 }, flash: { value: 0 },
-    tVid: { value: null }, tBA: { value: null }, baSplit: { value: -1 }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
+    tVid: { value: null }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tScene, tUI, tPrev, tVid, tBA; uniform float decay, flash, vAmt, lZ, lAmt, baSplit; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
+    uniform sampler2D tScene, tUI, tPrev, tVid; uniform float decay, flash, vAmt, lZ, lAmt; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
     vec3 vid(vec2 q){ return pow(texture2D(tVid,q).rgb,vec3(1./2.2)); }
-    vec3 vid2(vec2 q){ return pow(texture2D(tBA,q).rgb,vec3(1./2.2)); }
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
       vec3 s=pow(aces(texture2D(tScene,vUv).rgb*1.05),vec3(1./2.2));
       vec4 u=texture2D(tUI,vUv);
-      // project player / channel / before-after frame, drawn here at full resolution, UNDER the 2D layer
+      // project player, drawn here at full resolution, UNDER the 2D layer
       vec2 vs=vRect.zw-vRect.xy, q=(vUv-vRect.xy)/vs;
       if(vAmt>0.&&q.x>0.&&q.x<1.&&q.y>0.&&q.y<1.){
-        vec3 v=vid(q);
-        if(baSplit>=0.&&q.x<baSplit) v=vid2(q);          // left of the scan line: the raw frame
-        s=mix(s,v,vAmt);
+        s=mix(s,vid(q),vAmt);
       }
       vec2 ls=lRect.zw-lRect.xy, q2=(vUv-lRect.xy)/ls;
       if(lAmt>0.&&q2.x>0.&&q2.x<1.&&q2.y>0.&&q2.y<1.){
@@ -276,7 +273,7 @@ let wantPointer = false;
 
 // ------------------------------------------------------------------ sections
 const sections = {};
-const order = ['hero', 'work', 'process', 'about', 'interlude', 'trick', 'contact', 'void'];
+const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact', 'void'];
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
 let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0, degaussV = 0;
 
@@ -284,7 +281,7 @@ function go(to, opts = {}) {
   if (trans || swap || to === cur || !sections[to]) return;
   trans = { from: cur, to, t: 0, dur: opts.dur || (REDUCED ? 0.5 : 1.25), dir: order.indexOf(to) >= order.indexOf(cur) ? 1 : -1 };
   sections[to].enter?.(trans);
-  SFX.thunk();
+  SFX.thunk(); setScene(to);
   if (!REDUCED) { transRain.burst(); transRain2.burst(); }
 }
 function step(dir) { const i = order.indexOf(cur); if (i < 0) return; const j = i + dir; if (j >= 0 && j < order.length) go(order[j]); }
@@ -336,7 +333,7 @@ function makeRain(cell = 15) {
 }
 const transRain = makeRain(12), transRain2 = makeRain(17);   // two layers of different glyph size = dense rain
 // each section's phosphor colour; the transition rain turns from one to the next, column by column
-const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], process: [127, 214, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
+const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
 const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
 
 // ---------------- BOOT: Matrix-style loader. Typed lines, then digital rain that
@@ -817,70 +814,6 @@ function hudButton(label, x, y, onClick, { size = 14, color = DIM, align = 'righ
   return w;
 }
 
-// ---------------- BEHIND THE FRAME: drag a scan line across raw vs finished frames
-const BA = [
-  { raw: 'media/ba/scba2_raw.jpg', fin: 'media/ba/scba2_final.jpg', shot: 'THE MASK', note: 'Raw shot: an unreadable label burned into the footage. Final: label painted out, replaced by a clean, accurate callout.' },
-  { raw: 'media/ba/scba3_raw.jpg', fin: 'media/ba/scba3_final.jpg', shot: 'THE WALK-IN', note: 'Raw shot: garbled label and a corner watermark. Final: clean plate, teal/warm grade and a title built on top.' },
-  { raw: 'media/ba/scba1_raw.jpg', fin: 'media/ba/scba1_final.jpg', shot: 'THE HOSE', note: 'Raw shot: a stray label and a watermark baked into the picture. Final: cleaned frame by frame, graded and retimed.' },
-];
-const lazyTex = (src) => { const t = texLoader.load(src); t.colorSpace = THREE.SRGBColorSpace; return t; };
-sections.process = (() => {
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x020409);
-  const camera = persp();
-  let k = 0, split = 0.5, drag = false, idleT = 0, tex = null;
-  const load = () => { if (!tex) tex = BA.map((b) => ({ raw: lazyTex(b.raw), fin: lazyTex(b.fin) })); };
-  let frame = [0, 0, 1, 1];
-  setTimeout(load, 5000);   // fetch the six frames quietly after the site has loaded, so the page never opens black
-  return {
-    scene, camera,
-    enter() { load(); idleT = 0; },
-    update(dt) {
-      load(); idleT += dt;
-      if (drag && pointer.down) { split = clamp01((pointer.px - frame[0]) / frame[2]); idleT = 0; }
-      else if (idleT > 2.5) split = 0.5 + Math.sin((idleT - 2.5) * 1.1) * 0.38;   // left alone: the line sweeps by itself
-    },
-    drawUI(a) {
-      ctx.save(); ctx.globalAlpha = a;
-      const b = BA[k];
-      // frame (9:16 shots)
-      const fh = PORTRAIT ? H * 0.5 : H * 0.72, fw = fh * 9 / 16, fx = PORTRAIT ? W / 2 - fw / 2 : W * 0.62 - fw / 2, fy = PORTRAIT ? H * 0.13 : H * 0.14;
-      frame = [fx, fy, fw, fh];
-      const U = composeMat.uniforms;
-      U.tVid.value = tex[k].fin; U.tBA.value = tex[k].raw; U.baSplit.value = split; U.vAmt.value = a;
-      U.vRect.value.set(fx / W, 1 - (fy + fh) / H, (fx + fw) / W, 1 - fy / H);
-      box(fx - 6 * S, fy - 6 * S, fw + 12 * S, fh + 12 * S, { color: CYAN, lw: 2 });
-      // the scan line + handle
-      const lx = fx + split * fw;
-      ctx.fillStyle = 'rgba(234,255,240,.95)'; ctx.fillRect(lx - 1.5 * S, fy, 3 * S, fh);
-      ctx.save(); ctx.globalAlpha *= 0.35; ctx.fillStyle = GREEN; ctx.fillRect(lx - 7 * S, fy, 14 * S, fh); ctx.restore();
-      const hy = fy + fh / 2, hr = 26 * S;
-      ctx.fillStyle = 'rgba(0,10,6,.85)'; ctx.fillRect(lx - hr, hy - hr * 0.7, hr * 2, hr * 1.4); box(lx - hr, hy - hr * 0.7, hr * 2, hr * 1.4, { color: GREEN, lw: 2 });
-      text('◀▶', lx, hy + 7 * S, { size: 18, align: 'center', color: GREEN });
-      text('RAW', fx + 12 * S, fy + 28 * S, { size: 16, color: '#ff8a7a', glow: 10 });
-      text('FINAL', fx + fw - 12 * S, fy + 28 * S, { size: 16, align: 'right', color: GREEN, glow: 10 });
-      // text column / block
-      const tx = PORTRAIT ? W * 0.07 : W * 0.08, tw = PORTRAIT ? W * 0.86 : W * 0.34;
-      let y = PORTRAIT ? fy + fh + 50 * S : H * 0.24;
-      if (!PORTRAIT) { text('C:\\> behind_the_frame', tx, y - 70 * S, { size: 17, color: GREEN }); y = wrap('BEHIND THE FRAME', tx, y, tw, 70 * S, { size: 76, kind: 'bs', color: '#eaf9ff', glow: 24 }) - 10 * S; }
-      else text('BEHIND THE FRAME', W / 2, H * 0.1, { size: 34, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 18 });
-      y = wrap('SCBA Explainer  ·  shot ' + (k + 1) + ' of ' + BA.length + ': ' + b.shot, tx, y, tw, 30 * S, { size: 19, color: CYAN }) + 4 * S;
-      y = wrap(b.note, tx, y, tw, (PORTRAIT ? 26 : 30) * S, { size: PORTRAIT ? 16 : 18, color: DIM }) + 14 * S;
-      // shot tabs
-      let bx = tx;
-      BA.forEach((_, i) => { bx += hudButton('SHOT ' + String(i + 1).padStart(2, '0'), bx, y + 10 * S, () => { SFX.tick(); k = i; split = 0.5; idleT = 0; },
-        { size: 15, align: 'left', color: i === k ? AMBER : DIM, active: i === k, id: 'shot:' + i }) + 10 * S; });
-      if (!PORTRAIT) text('drag the line across the picture', tx, y + 62 * S, { size: 14, color: DIM });
-      this.cy = PORTRAIT ? Math.min(y + 92 * S, H - 92 * S) : null;
-      ctx.restore();
-    },
-    cueY() { return this.cy; },
-    onDown() { const [fx, fy, fw, fh] = frame; if (hoverIn(fx - 30 * S, fy, fw + 60 * S, fh)) { drag = true; idleT = 0; } },
-    onUp() { drag = false; },
-    busyDrag() { return drag; },
-    onKey(e) { if (e.key === 'ArrowRight') { k = (k + 1) % BA.length; return true; } if (e.key === 'ArrowLeft') { k = (k + BA.length - 1) % BA.length; return true; } return false; },
-  };
-})();
-
 // ---------------- ABOUT: whoami portrait on a monitor you can turn
 sections.about = (() => {
   const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.3; scene.background = new THREE.Color(0x010304);
@@ -1275,7 +1208,7 @@ sections.void = (() => {
 
 // ------------------------------------------------------------------ chrome: header + side pager
 // Thin instrument layer: crop marks, section tag, timecode, live readouts.
-const hudNames = { hero: 'HOME', work: 'SELECTED WORK', process: 'BEHIND THE FRAME', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
+const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
 let fpsS = 60;
 // sound on/off + DEGAUSS, bottom right on every page
 function audioButtons(m, by) {
@@ -1305,7 +1238,7 @@ function drawHUD() {
 // "what's next" cue at the bottom of every section: tells phone users to swipe up, desktop users to scroll.
 // It is also a button. On Work it turns amber once the visitor reaches the last project.
 const MAILTO = 'mailto:prashantsawale81@gmail.com?subject=' + encodeURIComponent('Project enquiry via your portfolio');
-const nextNames = { work: 'BEHIND THE FRAME', process: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
+const nextNames = { work: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
 function drawNextCue(a) {
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
   const last = cur === 'work' && sections.work.atEnd?.();
@@ -1404,7 +1337,7 @@ canvas.addEventListener('pointerdown', (e) => {
   playAll([heroVid.v]);
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
-['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => addEventListener(t, () => { if (!isMuted()) unlock(); }, { capture: true, passive: true }));
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => addEventListener(t, () => { if (!isMuted()) { unlock(); setScene(trans ? trans.to : cur); } }, { capture: true, passive: true }));
 canvas.addEventListener('pointercancel', () => { pointer.down = false; sections[cur].onUp?.(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerup', (e) => {
@@ -1504,7 +1437,7 @@ function frame(manual) {
   renderer.render(sec.scene, sec.camera);
 
   ctx.clearRect(0, 0, W, H);
-  composeMat.uniforms.vAmt.value = 0; composeMat.uniforms.lAmt.value = 0; composeMat.uniforms.baSplit.value = -1;
+  composeMat.uniforms.vAmt.value = 0; composeMat.uniforms.lAmt.value = 0;
   sec.drawUI(uiA);
   if (active !== 'boot') drawChrome(trans || swap ? uiA : 1);
   // section changes pass through a burst of digital rain
