@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as O from './objects.js';
 import { PROJECTS } from './data.js';
-import { SFX, unlock, isMuted, setMuted, setScene, level as audioLevel } from './audio.js';
+import { SFX, unlock, isMuted, setMuted, setScene, wake, stats as audioStats, level as audioLevel } from './audio.js';
 
 const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
 await Promise.race([document.fonts.load('40px VT'), new Promise((r) => setTimeout(r, 1500))]);
@@ -1337,7 +1337,8 @@ canvas.addEventListener('pointerdown', (e) => {
   playAll([heroVid.v]);
   if (!trans && !regions.some((r) => hoverIn(r.x, r.y, r.w, r.h))) sections[cur].onDown?.();
 });
-['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((t) => addEventListener(t, () => { if (!isMuted()) { unlock(); setScene(trans ? trans.to : cur); } }, { capture: true, passive: true }));
+// iPhone Safari only unlocks audio on touchend/click, so listen to those too
+['pointerdown', 'pointerup', 'click', 'keydown', 'wheel', 'touchstart', 'touchend'].forEach((t) => addEventListener(t, () => { if (!isMuted()) { const first = !audioStats().state; unlock(); wake(); if (first) setScene(trans ? trans.to : cur); } }, { capture: true, passive: true }));
 canvas.addEventListener('pointercancel', () => { pointer.down = false; sections[cur].onUp?.(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerup', (e) => {
@@ -1386,7 +1387,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { audioLevel, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { audioLevel, audioStats, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;

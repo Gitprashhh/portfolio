@@ -8,6 +8,7 @@
 
 let meter = null, ac = null, master, music, mixIn, outLP, dry, roomSend, plate, gate, pp, sfx, NOISE, hiss = null, hum = null, charge = null;
 let started = false, muted = false;
+const errors = [];
 try { muted = localStorage.getItem('ps_snd') === 'off'; } catch (_) { /* private mode */ }
 
 // ------------------------------------------------------------------ the song
@@ -179,8 +180,14 @@ function applyStems(t, sc) {   // arrangement: on the bar line
   Object.keys(level).forEach((s) => { level[s] = sc[s]; stems[s].g.gain.setTargetAtTime(sc[s], t, 0.12); });
   if (sc.riser) riser(t, STEP * 16 * 4);
 }
+let stalls = 0;
 function schedule() {
-  while (nextT < ac.currentTime + 0.15) {
+  if (ac.state !== 'running') return;
+  if (nextT < ac.currentTime + 0.01) {   // we fell behind: jump to the next grid step instead of firing a burst of late notes
+    const skip = Math.ceil((ac.currentTime + 0.03 - nextT) / STEP); nextT += skip * STEP; step += skip; stalls++;
+  }
+  let guard = 0;
+  while (nextT < ac.currentTime + 0.15 && guard++ < 8) {
     const t = nextT, s = step, inBar = s & 15, bar = s >> 4, cyc = bar % 8, ci = cyc >> 1, ch = CHORDS[ci];
     if (inBar === 0 && pending) { applyStems(t, pending); pending = null; }
     const L = level;
@@ -202,7 +209,8 @@ function startMusic() {
   if (playing) return; playing = true; nextT = ac.currentTime + 0.1; step = 0;
   const sc = SCENES[scene] || SCENES.hero; moveMix(ac.currentTime, sc); applyStems(ac.currentTime, sc);
   music.gain.setTargetAtTime(0.6, ac.currentTime, 1.5);
-  timer = setInterval(schedule, 25); schedule();
+  const tick = () => { try { schedule(); } catch (e) { errors.push(String(e)); } };
+  timer = setInterval(tick, 25); tick();
 }
 // the site calls this on every section change
 export function setScene(name) {
@@ -267,9 +275,15 @@ export function isStarted() { return started; }
 export function setMuted(m) {
   muted = m; try { localStorage.setItem('ps_snd', m ? 'off' : 'on'); } catch (_) { /* private mode */ }
   if (!m) unlock();
-  if (ac) { master.gain.setTargetAtTime(m ? 0 : 1, ac.currentTime, 0.08); if (m) SFX.charge(0); }
+  if (ac) {
+    master.gain.setTargetAtTime(m ? 0 : 1, ac.currentTime, 0.08); if (m) SFX.charge(0);
+    if (m) setTimeout(() => { if (muted && ac.state === 'running') ac.suspend(); }, 150); else if (ac.state !== 'running') ac.resume();
+  }
 }
-document.addEventListener('visibilitychange', () => { if (!ac) return; if (document.hidden) ac.suspend(); else if (started) ac.resume(); });
+document.addEventListener('visibilitychange', () => { if (!ac) return; if (document.hidden) ac.suspend(); else if (started && !muted) ac.resume(); });
+// iPhone Safari can drop the audio session (calls, other apps); bring it back on the next touch
+export function wake() { if (ac && started && !muted && ac.state !== 'running') ac.resume(); }
 // debug: current output peak (0..1), used by tests
 function peak() { if (!meter) return -1; const d = new Float32Array(meter.fftSize); meter.getFloatTimeDomainData(d); return d.reduce((m, v) => Math.max(m, Math.abs(v)), 0); }
 export { peak as level };
+export function stats() { return { state: ac?.state, stalls, errors: errors.slice(), lag: ac ? +(nextT - ac.currentTime).toFixed(3) : null }; }
