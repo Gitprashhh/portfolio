@@ -1,5 +1,6 @@
 // Procedural retro props: CRT monitor, keyboard, floppy disk, curved film strip.
 import * as THREE from 'three';
+import { frameGeo, makeFloppyLayers } from './machines.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export const SCREEN_W = 1.42, SCREEN_H = 1.065;
@@ -43,23 +44,27 @@ export function makeMonitor({ body = 0x1b1e23, stand = true } = {}) {
   const plastic = new THREE.MeshStandardMaterial({ color: body, roughness: 0.46, metalness: 0.05 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x050607, roughness: 0.3, metalness: 0.2 });
 
-  const front = new THREE.Mesh(new RoundedBoxGeometry(1.86, 1.5, 0.42, 5, 0.08), plastic);
-  front.position.z = 0.21; g.add(front);
+  // separable parts: frame (with button and LED), bezel, tube face (screen and glass), back shell
+  const frame = new THREE.Group(), bezel = new THREE.Group(), tubeFace = new THREE.Group(), hoodG = new THREE.Group();
+  g.add(hoodG, tubeFace, bezel, frame);
+  frame.add(new THREE.Mesh(frameGeo(1.86, 1.5, 1.5, 1.14, 0.06, 0.42, 0.08, 0.025), plastic));
 
   const hoodGeo = new THREE.BoxGeometry(1.7, 1.38, 1.1);
   const hp = hoodGeo.attributes.position;
   for (let i = 0; i < hp.count; i++) if (hp.getZ(i) < 0) { hp.setX(i, hp.getX(i) * 0.6); hp.setY(i, hp.getY(i) * 0.62 + 0.06); }
   hoodGeo.computeVertexNormals();
-  const hood = new THREE.Mesh(hoodGeo, plastic); hood.position.z = -0.55; g.add(hood);
+  const ix = Array.from(hoodGeo.index.array); ix.splice(24, 6); hoodGeo.setIndex(ix); hoodGeo.clearGroups();   // open at the front, so it is a shell
+  const shell = plastic.clone(); shell.side = THREE.DoubleSide;
+  const hood = new THREE.Mesh(hoodGeo, shell); hood.position.z = -0.55; hoodG.add(hood);
 
   // vent slots on the hood
   for (let i = 0; i < 7; i++) {
     const v = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.012, 0.05), dark);
-    v.position.set(0, 0.62 - i * 0.0, -0.3 - i * 0.09); v.rotation.x = 0.11; v.position.y = 0.66 - i * 0.012; g.add(v);
+    v.position.set(0, 0.62 - i * 0.0, -0.3 - i * 0.09); v.rotation.x = 0.11; v.position.y = 0.66 - i * 0.012; hoodG.add(v);
   }
 
-  const bez = new THREE.Mesh(new RoundedBoxGeometry(1.56, 1.2, 0.06, 4, 0.03), dark);
-  bez.position.set(0, 0.06, 0.42); g.add(bez);
+  const bez = new THREE.Mesh(frameGeo(1.56, 1.2, 1.4, 1.045, 0, 0.06, 0.05, 0.012), dark);
+  bez.position.set(0, 0.06, 0.4); bezel.add(bez);
 
   const sg = new THREE.PlaneGeometry(SCREEN_W, SCREEN_H, 40, 30);
   const sp = sg.attributes.position;
@@ -72,16 +77,16 @@ export function makeMonitor({ body = 0x1b1e23, stand = true } = {}) {
     overlayAmt: { value: 0 }, texAspect: { value: 4 / 3 }, hasMap: { value: 0 }, phosphor: { value: 0 }, bright: { value: 1.3 },
   };
   const screen = new THREE.Mesh(sg, new THREE.ShaderMaterial({ uniforms, vertexShader: screenVS, fragmentShader: screenFS, toneMapped: false }));
-  screen.position.set(0, 0.06, 0.455); g.add(screen);
+  screen.position.set(0, 0.06, 0.455); tubeFace.add(screen);
 
   // glass reflection sheen over the screen
   const glass = new THREE.Mesh(sg.clone(), new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.08, metalness: 0, transmission: 0, transparent: true, opacity: 0.06, envMapIntensity: 2 }));
-  glass.position.copy(screen.position); glass.position.z += 0.004; g.add(glass);
+  glass.position.copy(screen.position); glass.position.z += 0.004; tubeFace.add(glass);
 
   const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.05, 24), new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.35 }));
-  btn.rotation.x = Math.PI / 2; btn.position.set(0.72, -0.64, 0.43); g.add(btn);
+  btn.rotation.x = Math.PI / 2; btn.position.set(0.72, -0.64, 0.43); frame.add(btn);
   const ledMat = new THREE.MeshBasicMaterial({ color: 0x3dff7a, toneMapped: false });
-  const led = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), ledMat); led.position.set(0.6, -0.64, 0.425); g.add(led);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), ledMat); led.position.set(0.6, -0.64, 0.425); frame.add(led);
 
   const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.07), new THREE.MeshBasicMaterial({
     transparent: true, toneMapped: false,
@@ -94,7 +99,7 @@ export function makeMonitor({ body = 0x1b1e23, stand = true } = {}) {
     const st = new THREE.Mesh(new RoundedBoxGeometry(1.0, 0.1, 0.95, 3, 0.04), plastic); st.position.set(0, -0.95, -0.2); g.add(st);
   }
 
-  return { group: g, screen, uniforms, powerBtn: btn, led, ledMat, plastic, badge };
+  return { group: g, screen, uniforms, powerBtn: btn, led, ledMat, plastic, badge, frame, bezel, tubeFace, hood: hoodG };
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -111,52 +116,43 @@ export function makeKeyboard() {
     c.fillStyle = '#c9d6df'; c.font = `30px ${MONO}`; c.textAlign = 'center'; c.textBaseline = 'middle';
     [...chars].forEach((ch, i) => c.fillText(ch === ' ' ? '' : ch, (i % cols) * cell + cell / 2, Math.floor(i / cols) * cell + cell / 2));
   });
-  const nRows = Math.ceil(chars.length / cols);
-  const keyGeo = new RoundedBoxGeometry(0.15, 0.07, 0.14, 2, 0.022);
-  const keys = {};
-  const addKey = (ch, x, z, w = 0.15) => {
-    const mat = new THREE.MeshStandardMaterial({ color: 0x2b3037, roughness: 0.55, emissive: 0x000000 });
-    const m = new THREE.Mesh(w === 0.15 ? keyGeo : new RoundedBoxGeometry(w, 0.07, 0.14, 2, 0.022), mat);
-    m.position.set(x, 0.085, z); g.add(m);
-    const i = chars.indexOf(ch);
-    const lg = new THREE.PlaneGeometry(0.1, 0.1); const uv = lg.attributes.uv;
-    const u0 = (i % cols) / cols, v0 = 1 - (Math.floor(i / cols) + 1) / nRows;
-    for (let k = 0; k < uv.count; k++) uv.setXY(k, u0 + uv.getX(k) / cols, v0 + uv.getY(k) / nRows);
-    const legend = new THREE.Mesh(lg, new THREE.MeshBasicMaterial({ map: atlas, toneMapped: false, color: 0x8a96a0 }));
-    legend.rotation.x = -Math.PI / 2; legend.position.y = 0.036; m.add(legend);
-    keys[ch] = { m, mat, press: 0 };
-  };
+  const nRows = Math.ceil(chars.length / cols), n = chars.length;
+  // all key caps are one draw call and all legends another
+  const caps = new THREE.InstancedMesh(new RoundedBoxGeometry(0.15, 0.07, 0.14, 2, 0.022), new THREE.MeshStandardMaterial({ roughness: 0.5 }), n);
+  const lg = new THREE.PlaneGeometry(0.1, 0.1); lg.rotateX(-Math.PI / 2); lg.translate(0, 0.036, 0);
+  const cellAt = new Float32Array(n * 2); for (let i = 0; i < n; i++) cellAt.set([(i % cols) / cols, 1 - (Math.floor(i / cols) + 1) / nRows], i * 2);
+  lg.setAttribute('aC', new THREE.InstancedBufferAttribute(cellAt, 2));
+  const legends = new THREE.InstancedMesh(lg, new THREE.ShaderMaterial({ toneMapped: false, transparent: true, depthWrite: false, uniforms: { map: { value: atlas } },
+    vertexShader: `attribute vec2 aC; varying vec2 vU; void main(){ vU=aC+uv/vec2(${cols}.,${nRows}.); gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform sampler2D map; varying vec2 vU; void main(){ vec3 c=texture2D(map,vU).rgb; gl_FragColor=vec4(vec3(.62,.72,.78),smoothstep(.12,.5,c.r)); }` }), n);
+  caps.frustumCulled = legends.frustumCulled = false; g.add(caps, legends);
+  const keys = {}, list = [];
+  const addKey = (ch, x, z, w = 1) => { const k = { x, z, w, press: 0, r: Math.random() }; keys[ch] = k; list[chars.indexOf(ch)] = k; };
   rows.forEach((r, ri) => [...r].forEach((ch, ci) => addKey(ch, (ci - (r.length - 1) / 2) * 0.172 + ri * 0.035, -0.26 + ri * 0.15)));
-  addKey(' ', 0.05, 0.34, 0.95);
+  addKey(' ', 0.05, 0.34, 6.3);
   g.rotation.x = 0.08;
+  const mx = new THREE.Matrix4(), base0 = new THREE.Color(0x2b3037), lit = new THREE.Color(0x35ffb0), col = new THREE.Color(); let clock = 0;
 
   return {
-    group: g, keys,
+    group: g, keys, lift: 0,
     press(ch) { const k = keys[ch.toUpperCase()]; if (k) k.press = 1; },
     update(dt) {
-      for (const k of Object.values(keys)) {
+      clock += dt; const wave = (clock % 7) * 1.1 - 1.6;   // every few seconds a ripple runs across the keys
+      list.forEach((k, i) => {
         k.press = Math.max(0, k.press - dt * 3.2);
-        const p = Math.min(1, k.press * 1.6);
-        k.m.position.y = 0.085 - 0.032 * p;
-        k.mat.emissive.setRGB(0.05 * p, 0.55 * p, 0.42 * p);
-      }
+        const rip = Math.max(0, 1 - Math.abs(k.x + k.z * 0.6 - wave) * 6) * 0.55, p = Math.min(1, Math.max(k.press * 1.6, rip));
+        const y = 0.085 - 0.032 * p + this.lift * (0.1 + 0.16 * k.r + 0.05 * Math.sin(clock * 2 + k.x * 5 + k.z * 3));
+        caps.setMatrixAt(i, mx.makeScale(k.w, 1, 1).setPosition(k.x, y, k.z)); legends.setMatrixAt(i, mx.makeTranslation(k.x, y, k.z));
+        caps.setColorAt(i, col.copy(base0).lerp(lit, p * 0.8));
+      });
+      caps.instanceMatrix.needsUpdate = legends.instanceMatrix.needsUpdate = caps.instanceColor.needsUpdate = true;
     },
   };
 }
 
 // ---------------------------------------------------------------- floppy disk
 export function makeFloppy() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new RoundedBoxGeometry(1, 1, 0.045, 4, 0.02), new THREE.MeshStandardMaterial({ color: 0x14171d, roughness: 0.38, metalness: 0.05 }));
-  g.add(body);
-  const metal = new THREE.MeshStandardMaterial({ color: 0xc3cad2, roughness: 0.28, metalness: 0.95 });
-  const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.36, 0.052), metal); shutter.position.set(0.05, 0.31, 0); g.add(shutter);
-  const slot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.25, 0.056), new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.6 }));
-  slot.position.set(0.16, 0.31, 0); g.add(slot);
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.05, 32), metal); hub.rotation.x = Math.PI / 2; hub.position.set(0, 0, -0.004); g.add(hub);
-  const notch = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.05), new THREE.MeshStandardMaterial({ color: 0x2a2f37 })); notch.position.set(-0.43, -0.43, 0.003); g.add(notch);
-
-  const label = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.5), new THREE.MeshStandardMaterial({
+  return makeFloppyLayers(new THREE.MeshStandardMaterial({
     roughness: 0.8,
     map: canvasTex(800, 500, (c, w, h) => {
       c.fillStyle = '#ece8dc'; c.fillRect(0, 0, w, h);
@@ -171,8 +167,6 @@ export function makeFloppy() {
       c.fillStyle = '#c43a2e'; c.font = `40px ${MONO}`; c.fillText('✉ tap to email me →', 30, 446);
     }),
   }));
-  label.position.set(0, -0.19, 0.0235); g.add(label);
-  return { group: g };
 }
 
 // ---------------------------------------------------------------- curved strip
@@ -189,8 +183,10 @@ export function bentPlane(w, h, R, theta0, segs = 36) {
 }
 
 const panelVS = /* glsl */`
-uniform float time, wave; varying vec2 vUv;
-void main(){ vUv=uv; vec3 p=position; float a=atan(p.x,p.z); p.y+=sin(a*2.4+time*.6)*wave;
+uniform float time, wave, vel, curl; varying vec2 vUv;
+void main(){ vUv=uv; vec3 p=position; float a=atan(p.x,p.z);
+  float tw=vel*sin(a*3.2+time*2.)*1.1+curl*sin(a*4.+1.)*2.6; float y0=p.y; vec2 r=normalize(p.xz); p.y=y0*cos(tw); p.xz+=r*y0*sin(tw);
+  p.y+=sin(a*2.4+time*.6)*wave+curl*cos(a*3.)*1.2;
   gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.); }`;
 const panelFS = /* glsl */`
 uniform sampler2D map; uniform float texAspect, aspect, bright, hover, opacity, radius; varying vec2 vUv;
@@ -240,7 +236,7 @@ function edgeTex() {
 
 // Each item gets a frame in its own aspect ratio: 16:9 reels wide, 9:16 reels tall.
 export function makeStrip(items, { R = 5, h = 1.6, gap = 0.3, opacity = 1, wave = 0.05 } = {}) {
-  const g = new THREE.Group();
+  const g = new THREE.Group(), velU = { value: 0 }, curlU = { value: 0 };   // shared by every frame and the band
   const sizes = items.map((it) => {
     const ph = it.aspect < 1 ? h * 1.14 : h;
     return { w: ph * it.aspect, h: ph };
@@ -249,20 +245,20 @@ export function makeStrip(items, { R = 5, h = 1.6, gap = 0.3, opacity = 1, wave 
   sizes.forEach((sz, i) => { thetas.push(i === 0 ? 0 : thetas[i - 1] + (sizes[i - 1].w / 2 + gap + sz.w / 2) / R); });
   const panels = items.map((it, i) => {
     const { w, h: ph } = sizes[i];
-    const uniforms = { map: { value: it.tex }, texAspect: { value: it.aspect }, aspect: { value: w / ph }, bright: { value: 1 }, hover: { value: 0 }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, radius: { value: it.aspect < 1 ? 0.075 : 0.045 } };
-    const m = new THREE.Mesh(bentPlane(w, ph, R + 0.02, thetas[i], it.aspect < 1 ? 16 : 36), new THREE.ShaderMaterial({ uniforms, vertexShader: panelVS, fragmentShader: panelFS, transparent: opacity < 1, depthWrite: opacity >= 1, toneMapped: false }));
+    const uniforms = { map: { value: it.tex }, texAspect: { value: it.aspect }, aspect: { value: w / ph }, bright: { value: 1 }, hover: { value: 0 }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, vel: velU, curl: curlU, radius: { value: it.aspect < 1 ? 0.075 : 0.045 } };
+    const m = new THREE.Mesh(bentPlane(w, ph, R + 0.02, thetas[i], it.aspect < 1 ? 16 : 36), new THREE.ShaderMaterial({ uniforms, vertexShader: panelVS, fragmentShader: panelFS, side: THREE.DoubleSide, transparent: opacity < 1, depthWrite: opacity >= 1, toneMapped: false }));
     m.userData = { index: i, uniforms, w, h: ph, theta: thetas[i] };
     g.add(m);
     return m;
   });
   const t0 = thetas[0] - (sizes[0].w / 2 + 0.6) / R, t1 = thetas[thetas.length - 1] + (sizes[sizes.length - 1].w / 2 + 0.6) / R;
   const len = (t1 - t0) * R, bh = Math.max(...sizes.map((s) => s.h)) + 0.52;
-  const bandU = { len: { value: len }, h: { value: bh }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, edgeTex: { value: edgeTex() } };
+  const bandU = { len: { value: len }, h: { value: bh }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, vel: velU, curl: curlU, edgeTex: { value: edgeTex() } };
   const band = new THREE.Mesh(bentPlane(len, bh, R, (t0 + t1) / 2, 200), new THREE.ShaderMaterial({
     uniforms: bandU, vertexShader: panelVS, fragmentShader: bandFS, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   }));
   band.renderOrder = -1; g.add(band);
-  return { group: g, panels, thetas, band, bandU, R };
+  return { group: g, panels, thetas, band, bandU, R, velU, curlU, ends: [t0, t1] };
 }
 
 // Glowing phosphor grid floor that fades into the distance.
@@ -345,18 +341,31 @@ export function makeStars(n = 1400, r = 60) {
   return new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xbfe8ff, size: 0.12, sizeAttenuation: true, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false }));
 }
 
-const noise = /* glsl */`
-float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
-float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
-float fbm(vec2 p){ float s=0., a=.5; for(int i=0;i<5;i++){ s+=a*vnoise(p); p*=2.03; a*=.5; } return s; }`;
+// Layered noise, baked once into a small tiling texture: smoke and clouds then need one read instead of
+// dozens of calculations per pixel. The tile spans 8 noise units.
+let noiseCache = null;
+function noiseTex() {
+  if (noiseCache) return noiseCache;
+  const N = 256, out = new Uint8Array(N * N * 4), sum = new Float32Array(N * N); let amp = 0.5;
+  for (let oct = 0, cells = 8; oct < 5; oct++, cells *= 2, amp *= 0.5) {
+    const g = Float32Array.from({ length: cells * cells }, Math.random), f = cells / N;
+    for (let y = 0; y < N; y++) { const v = y * f, y0 = v | 0, y1 = (y0 + 1) % cells, ty = v - y0, sy = ty * ty * (3 - 2 * ty);
+      for (let x = 0; x < N; x++) { const u = x * f, x0 = u | 0, x1 = (x0 + 1) % cells, tx = u - x0, sx = tx * tx * (3 - 2 * tx);
+        const p = g[y0 * cells + x0], q = g[y0 * cells + x1], s = g[y1 * cells + x0], t = g[y1 * cells + x1];
+        sum[y * N + x] += amp * ((p + (q - p) * sx) * (1 - sy) + (s + (t - s) * sx) * sy); } }
+  }
+  sum.forEach((v, i) => out.fill(Math.min(255, v * 255), i * 4, i * 4 + 4));
+  const t = new THREE.DataTexture(out, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+  return (noiseCache = t);
+}
+const noise = 'uniform sampler2D nz; float fbm(vec2 p){ return texture2D(nz,p/8.).r; }\n';
 
 export function makeClouds(layers = 4) {
   const g = new THREE.Group(); const mats = [];
   for (let i = 0; i < layers; i++) {
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, toneMapped: false,
-      uniforms: { time: { value: 0 }, seed: { value: i * 7.3 }, k: { value: 1 - i * 0.15 } },
+      uniforms: { nz: { value: noiseTex() }, time: { value: 0 }, seed: { value: i * 7.3 }, k: { value: 1 - i * 0.15 } },
       vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
       fragmentShader: noise + `uniform float time, seed, k; varying vec2 vUv;
         void main(){ vec2 p=vUv*7.+seed+vec2(time*.025,time*.012);
@@ -371,20 +380,6 @@ export function makeClouds(layers = 4) {
   return { group: g, update(t) { mats.forEach((m) => (m.uniforms.time.value = t)); } };
 }
 
-export function makeWireStars(n = 46) {
-  const g = new THREE.Group(); const items = [];
-  const geos = [new THREE.OctahedronGeometry(0.4), new THREE.IcosahedronGeometry(0.35), new THREE.TetrahedronGeometry(0.42)];
-  for (let i = 0; i < n; i++) {
-    const geo = new THREE.EdgesGeometry(geos[i % 3]);
-    const mat = new THREE.LineBasicMaterial({ color: i % 4 ? 0x52ff8a : 0x8fe3ff, transparent: true, opacity: 0.9, toneMapped: false });
-    const m = new THREE.LineSegments(geo, mat);
-    m.userData = { v: 3 + Math.random() * 5, rs: new THREE.Vector3(Math.random(), Math.random(), Math.random()).multiplyScalar(2) };
-    m.position.set((Math.random() - 0.5) * 18, (Math.random() - 0.5) * 10, -Math.random() * 40);
-    m.scale.setScalar(0.5 + Math.random() * 1.2);
-    g.add(m); items.push(m);
-  }
-  return { group: g, items };
-}
 
 // All-in-one home computer: the monitor sits on a sloped wedge with the keyboard built in.
 export function makeConsole({ body = 0xb9b09f, trim = 0x1d1b19 } = {}) {
@@ -419,7 +414,7 @@ export function makeConsole({ body = 0xb9b09f, trim = 0x1d1b19 } = {}) {
   kb.group.rotation.x = slope;
   kb.group.position.set(0, topY(1.06) + 0.03, 1.06);
   g.add(kb.group);
-  return { group: g, mon, kb, strip, slope };
+  return { group: g, mon, kb, strip, slope, lip };
 }
 
 // Billowing smoke: soft noise cards at different depths that drift and swirl.
@@ -427,13 +422,9 @@ export function makeSmoke(n = 9, color = 0x6f86a8) {
   const g = new THREE.Group(); const cards = [];
   const mat = (seed) => new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, toneMapped: false,
-    uniforms: { time: { value: 0 }, seed: { value: seed }, color: { value: new THREE.Color(color) }, opacity: { value: 0.75 } },
+    uniforms: { nz: { value: noiseTex() }, time: { value: 0 }, seed: { value: seed }, color: { value: new THREE.Color(color) }, opacity: { value: 0.75 } },
     vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-    fragmentShader: `uniform float time, seed, opacity; uniform vec3 color; varying vec2 vUv;
-      float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
-      float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
-      float fbm(vec2 p){ float v=0., a=.5; for(int i=0;i<5;i++){ v+=a*n(p); p=p*2.03+vec2(1.7,9.2); a*=.5; } return v; }
+    fragmentShader: noise + `uniform float time, seed, opacity; uniform vec3 color; varying vec2 vUv;
       void main(){
         vec2 p=vUv*vec2(2.6,1.6)+seed*7.;
         vec2 q=vec2(fbm(p+time*.03), fbm(p+vec2(5.2,1.3)-time*.025));
@@ -514,39 +505,15 @@ export function makeSkyline({ n = 140, haze = 0x2a1c1a } = {}) {
     }));
     b.position.set(x, y, z); g.add(b); boards.push(b);
   });
-  // flying spinner lights crossing the sky
-  const sp = new Float32Array(6 * 3), spinG = new THREE.BufferGeometry(); spinG.setAttribute('position', new THREE.BufferAttribute(sp, 3));
-  const spin = Array.from({ length: 6 }, () => ({ y: 6 + Math.random() * 10, z: -30 - Math.random() * 20, v: (Math.random() < 0.5 ? -1 : 1) * (3 + Math.random() * 4), x: (Math.random() - 0.5) * 100 }));
-  const spinners = new THREE.Points(spinG, new THREE.PointsMaterial({ color: 0xfff0d0, size: 0.28, transparent: true, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending }));
-  g.add(spinners);
   return {
     group: g,
     update(dt, t) {
       mat.uniforms.time.value = t; boards.forEach((b) => (b.material.uniforms.time.value = t));
       lights.material.opacity = 0.25 + 0.75 * (Math.sin(t * 2.2) > 0.6 ? 1 : 0);
-      spin.forEach((s, i) => { s.x += s.v * dt; if (Math.abs(s.x) > 60) s.x = -Math.sign(s.v) * 60; sp.set([s.x, s.y + Math.sin(t + i) * 0.2, s.z], i * 3); });
-      spinG.attributes.position.needsUpdate = true;
     },
   };
 }
 
-// Slanted rain streaks around the camera.
-export function makeRainFX(n = 1400, box = [14, 9, 10]) {
-  const pos = new Float32Array(n * 6), seeds = [];
-  for (let i = 0; i < n; i++) seeds.push({ x: (Math.random() - 0.5) * box[0], y: Math.random() * box[1] - 2.5, z: (Math.random() - 0.5) * box[2], v: 9 + Math.random() * 6, l: 0.18 + Math.random() * 0.25 });
-  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xa9c8ff, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending }));
-  return {
-    lines,
-    update(dt) {
-      seeds.forEach((s, i) => {
-        s.y -= s.v * dt; s.x -= s.v * dt * 0.12; if (s.y < -2.5) { s.y = box[1] - 2.5; s.x = (Math.random() - 0.5) * box[0]; }
-        pos.set([s.x, s.y, s.z, s.x + s.l * 0.12, s.y + s.l, s.z], i * 6);
-      });
-      geo.attributes.position.needsUpdate = true;
-    },
-  };
-}
 
 // ---------------- HOLOGRAM: a point-cloud bust projected up from an emitter (About section)
 // Built from media/me_holo.png: R = brightness, G = depth (Depth Anything V2), B = edges, A = mask.

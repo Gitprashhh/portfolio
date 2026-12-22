@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as O from './objects.js';
+import * as M from './machines.js';
 import { PROJECTS } from './data.js';
 import { SFX, unlock, isMuted, setMuted, setScene, wake, stats as audioStats, level as audioLevel } from './audio.js';
 
@@ -24,9 +25,10 @@ const canvas = document.getElementById('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.setPixelRatio(1);
-const rtScene = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: MOBILE ? 0 : 4 });
+const rtScene = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: MOBILE ? 0 : 2 });
 let rtA = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
 let rtB = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
+const rtGlow = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, depthBuffer: false });   // quarter size: soft light never needs more
 const ui = document.createElement('canvas');
 const ctx = ui.getContext('2d');
 function makeUITex() { const t = new THREE.CanvasTexture(ui); t.colorSpace = THREE.NoColorSpace; t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; return t; }
@@ -47,7 +49,7 @@ const composeMat = new THREE.ShaderMaterial({
     vec3 vid(vec2 q){ return pow(texture2D(tVid,q).rgb,vec3(1./2.2)); }
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
-      vec3 s=pow(aces(texture2D(tScene,vUv).rgb*1.05),vec3(1./2.2));
+      vec3 s=pow(aces(texture2D(tScene,vUv).rgb*1.32),vec3(1./2.2));
       vec4 u=texture2D(tUI,vUv);
       // project player, drawn here at full resolution, UNDER the 2D layer
       vec2 vs=vRect.zw-vRect.xy, q=(vUv-vRect.xy)/vs;
@@ -69,12 +71,19 @@ const composeMat = new THREE.ShaderMaterial({
       gl_FragColor=vec4(c,1.);
     }`,
 });
+const glowMat = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, uniforms: { t: { value: null }, res: { value: new THREE.Vector2() }, pix: { value: 1 } }, vertexShader: VS,
+  fragmentShader: /* glsl */`uniform sampler2D t; uniform vec2 res; uniform float pix; varying vec2 vUv;
+    void main(){ vec3 b1=vec3(0.), b2=vec3(0.);
+      for(int i=0;i<10;i++){ float a=float(i)*.628+.3; vec2 dir=vec2(cos(a),sin(a)); b1+=texture2D(t,vUv+dir*(2.*pix)/res).rgb; b2+=texture2D(t,vUv+dir*(7.*pix)/res).rgb; }
+      gl_FragColor=vec4(max(b1/10.-.45,0.)*.45+max(b2/10.-.4,0.)*.3,1.); }`,
+});
 const crtMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
-  uniforms: { dg: { value: 0 }, tDiffuse: { value: null }, tUI: { value: uiTex }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
+  uniforms: { dg: { value: 0 }, tDiffuse: { value: null }, tGlow: { value: rtGlow.texture }, tUI: { value: uiTex }, res: { value: new THREE.Vector2() }, dev: { value: new THREE.Vector2(1, 1) }, pix: { value: 1 }, time: { value: 0 }, chroma: { value: 1.5 }, power: { value: 1 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse, tUI; uniform vec2 res, dev; uniform float time, chroma, power, pix, dg; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tUI, tGlow; uniform vec2 res, dev; uniform float time, chroma, power, pix, dg; varying vec2 vUv;
     float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
     float rbox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
     vec3 tap(vec2 uv, vec2 off){ return vec3(texture2D(tDiffuse,uv+off).r, texture2D(tDiffuse,uv).g, texture2D(tDiffuse,uv-off).b); }
@@ -97,16 +106,13 @@ const crtMat = new THREE.ShaderMaterial({
       vec2 off=cc*chroma*(1.+length(cc)*2.)/res.x*2.*(1.-tx*.85);
       vec3 c=tap(uv,off);
       // glow only AROUND bright things; the letters themselves stay razor sharp
-      vec3 b1=vec3(0.), b2=vec3(0.);
-      for(int i=0;i<10;i++){ float a=float(i)*.628+.3; vec2 dir=vec2(cos(a),sin(a));
-        b1+=texture2D(tDiffuse,uv+dir*(2.*pix)/res).rgb; b2+=texture2D(tDiffuse,uv+dir*(7.*pix)/res).rgb; }
-      c+=max(b1/10.-.45,0.)*.45+max(b2/10.-.4,0.)*.3;
+      c+=texture2D(tGlow,uv).rgb;
       // hard scanlines: one dark gap under every interface pixel row, in real screen pixels
       float lum=clamp(dot(c,vec3(.3,.59,.11)),0.,1.);
       float period=max(pix,2.);
       float row=mod(gl_FragCoord.y,period);
       float gap=step(period-max(1.,floor(period*.4)),row);
-      c*=mix(mix(1.12,1.04,tx),mix(mix(.42,.7,lum),.9,tx),gap);
+      c*=mix(mix(1.12,1.04,tx),mix(mix(.56,.8,lum),.9,tx),gap);
       // RGB phosphor stripes
       float px=mod(gl_FragCoord.x,3.);
       vec3 grille=px<1.?vec3(1.,.78,.78):px<2.?vec3(.78,1.,.78):vec3(.78,.78,1.);
@@ -116,8 +122,8 @@ const crtMat = new THREE.ShaderMaterial({
       c+=tear*.06;
       c+=dg*.38*(.5+.5*cos(6.2832*(length(cc)*2.6-time*1.6+vec3(0.,.33,.67))));
       // glass: vignette, inner bezel shadow, soft reflection top-left
-      c*=1.-dot(cc,cc)*.75*(1.-tx*.7);
-      c*=smoothstep(-34.,-6.,edge)*.35+.65;
+      c*=1.-dot(cc,cc)*.5*(1.-tx*.7);
+      c*=smoothstep(-34.,-6.,edge)*.25+.75;
       c+=vec3(.55,.75,.9)*.04*smoothstep(.55,0.,length(cc-vec2(-.28,.3)))*smoothstep(.0,.3,length(cc-vec2(-.24,.27)));
       c+=(hash(floor(gl_FragCoord.xy/pix)+fract(time)*91.)-.5)*.03;
       float h=max(power,.003);
@@ -185,18 +191,11 @@ document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.ti
 
 // ------------------------------------------------------------------ UI helpers
 let regions = [];
-const SERIF = 'Georgia, "Times New Roman", serif';
 function font(px, kind = 'mono', weight = 700) {
   // one terminal face for everything; VT323 draws small for its size, so each role gets a boost
   const boost = kind === 'bs' ? 1.12 : kind === 'serif' ? 1.2 : px <= 18 ? 1.5 : 1.3;
   const z = Math.max(Math.round(px * S * boost), 14);
   ctx.font = `400 ${z}px ${MONO}`;
-}
-// down-pointing hand, drawn as hard pixels
-const HAND = ['....##......', '...#..#.....', '...#..#.....', '...#..#####.', '...#..#.#..#', '.###..#.#..#', '#..#.......#', '#..........#', '#..........#', '.#........#.', '..#......#..', '..########..'].reverse();
-function drawHand(x, y, c, color) {
-  ctx.fillStyle = color;
-  HAND.forEach((row, j) => [...row].forEach((ch, i) => { if (ch === '#') ctx.fillRect(Math.round(x + i * c), Math.round(y + j * c), c, c); }));
 }
 // Big display titles are drawn as dot-matrix phosphor dots, like the CRT*DISPLAY reference.
 // Each string is rasterised once into dots and cached; drawing is then a single drawImage.
@@ -228,7 +227,9 @@ function dotText(t, size, kind, weight, color) {
   dotCache.set(key, e); return e;
 }
 function text(t, x, y, { size = 26, kind = 'mono', color = CYAN, align = 'left', glow = 14, alpha = 1, weight = 700, base = 'alphabetic', dots = false, halo = 0, fit = 0 } = {}) {
-  if (fit) { font(size, kind, weight); const w0 = ctx.measureText(t).width; if (w0 > fit) size *= fit / w0; }
+  if (fit) { font(size, kind, weight); const w0 = ctx.measureText(t).width; if (w0 > fit) { size *= fit / w0; font(size, kind, weight);
+    // the pixel font stops shrinking at its smallest size; past that, cut the words instead of spilling over
+    if (ctx.measureText(t).width > fit * 1.02) { while (t.length > 2 && ctx.measureText(t + '…').width > fit) t = t.slice(0, -1); t = t.trimEnd() + '…'; } } }
   if (dots && base === 'alphabetic') {
     const e = dotText(t, size, kind, weight, color);
     const ox = align === 'center' ? e.tw / 2 : align === 'right' ? e.tw : 0;
@@ -273,7 +274,7 @@ let wantPointer = false;
 
 // ------------------------------------------------------------------ sections
 const sections = {};
-const order = ['hero', 'work', 'about', 'interlude', 'trick', 'contact', 'void'];
+const order = ['hero', 'work', 'about', 'contact', 'void'];
 const navNames = { work: 'WORK', about: 'ABOUT', contact: 'CONTACT' };
 let cur = 'boot', trans = null, swap = null, time = 0, flashV = 0, degaussV = 0;
 
@@ -333,7 +334,7 @@ function makeRain(cell = 15) {
 }
 const transRain = makeRain(12), transRain2 = makeRain(17);   // two layers of different glyph size = dense rain
 // each section's phosphor colour; the transition rain turns from one to the next, column by column
-const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], interlude: [61, 255, 122], trick: [110, 255, 170], contact: [61, 255, 122], void: [255, 90, 74] };
+const TINT = { boot: [61, 255, 122], hero: [255, 154, 77], work: [63, 162, 255], project: [127, 214, 255], about: [61, 255, 122], contact: [61, 255, 122], void: [255, 90, 74] };
 const colHash = (c) => { const x = Math.sin(c * 127.1) * 43758.5453; return x - Math.floor(x); };
 
 // ---------------- BOOT: Matrix-style loader. Typed lines, then digital rain that
@@ -423,6 +424,7 @@ sections.hero = (() => {
   const camera = persp(40);
   scene.add(O.makeSky(0x010309, 0x4a2a1c), O.makeStars(400));
   const city = O.makeSkyline({ n: MOBILE ? 60 : 120 }); scene.add(city.group);
+  const traffic = M.makeTraffic(MOBILE ? 44 : 90); scene.add(traffic.group);
   const amber = new THREE.PointLight(0xff8a3d, 6, 9, 1.4); amber.position.set(3.2, 1.2, -0.6); scene.add(amber);
   const smokeAmber = O.makeSmoke(4, 0x9a6440); smokeAmber.group.position.set(2.5, 0.2, -2); scene.add(smokeAmber.group);
   const clouds = O.makeClouds(); scene.add(clouds.group);
@@ -431,6 +433,8 @@ sections.hero = (() => {
   const smokeFront = O.makeSmoke(3, 0x4d6283); smokeFront.group.position.set(0, -1.3, 4.2); smokeFront.group.scale.setScalar(0.6); scene.add(smokeFront.group);
   const rig = new THREE.Group(); scene.add(rig);
   const pc = O.makeConsole(); rig.add(pc.group); const mon = pc.mon, kb = pc.kb;
+  const parts = M.makeExploder(pc, O.SCREEN_W, O.SCREEN_H);
+  let open = 0, openT = 0, hold = 0;   // 0 = shut, 1 = taken apart
   // its shadow thrown onto the smoke behind it, lit from above-right
   const cast = O.makeBlobShadow(4.2, 3.6, 0.9); cast.rotation.x = 0; cast.position.set(-1.1, 0.5, -1.8); scene.add(cast);
   const top = new THREE.SpotLight(0xfff1dc, 16, 14, 0.5, 0.8); top.position.set(0.8, 4.2, 2.6); top.target = rig; scene.add(top);
@@ -443,7 +447,7 @@ sections.hero = (() => {
   const ov = document.createElement('canvas'); ov.width = 640; ov.height = 480; const oc = ov.getContext('2d');
   const ovTex = new THREE.CanvasTexture(ov); mon.uniforms.overlay.value = ovTex;
   let typed = '', lastType = -99, power = 1, powerT = 1, drag = null, dragRot = new THREE.Vector2(), rot = new THREE.Vector2();
-  const base = new THREE.Vector3(0, 1.15, 5.5), look = new THREE.Vector3(0, 0.98, 0);
+  const base = new THREE.Vector3(0, 1.3, 6.0), look = new THREE.Vector3(0, 1.14, 0);
   const screenW = new THREE.Vector3(), tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tmp3 = new THREE.Vector3();
 
   function drawOverlay() {
@@ -457,9 +461,15 @@ sections.hero = (() => {
 
   return {
     scene, camera, from: 'boot',
-    enter(tr) { this.from = tr ? tr.from : 'boot'; this.t0 = time; },
+    toggle() { openT = openT ? 0 : 1; hold = 0; SFX.thunk(); },
+    get open() { return openT; },
+    // arriving from the loader, the machine flies in as parts and builds itself
+    enter(tr) { this.from = tr ? tr.from : 'boot'; const fly = this.from === 'boot' && !REDUCED; open = fly ? 1 : 0; openT = 0; hold = fly ? 1.0 : 0; this.t0 = time + (fly ? 1.7 : 0); },
     update(dt, { tin, tout }) {
       clouds.update(time); kb.update(dt); dust.update(dt, time); smoke.update(time); smokeFront.update(time + 40); smokeAmber.update(time + 80); city.update(dt, time); amber.intensity = 6 + Math.sin(time * 1.7) * 0.8 + (Math.random() < 0.01 ? -4 : 0);
+      traffic.update(time);
+      hold = Math.max(0, hold - dt); if (!hold) open = clamp01(open + Math.sign(openT - open) * Math.min(Math.abs(openT - open), dt / (REDUCED ? 0.01 : 1.5)));
+      const ok = ease(open); parts.set(open, time);
       mon.uniforms.time.value = time;
       power = lerp(power, powerT, 1 - Math.exp(-dt * 6)); mon.uniforms.power.value = power;
       mon.ledMat.color.setHex(powerT > 0.5 ? 0x3dff7a : 0x1a2a1e);
@@ -470,13 +480,13 @@ sections.hero = (() => {
       if (!drag) dragRot.multiplyScalar(Math.exp(-dt * 2.5));
       const tx = dragRot.x + pointer.ndc.x * 0.22, ty = dragRot.y - pointer.ndc.y * 0.06;
       rot.x = lerp(rot.x, tx, 1 - Math.exp(-dt * 6)); rot.y = lerp(rot.y, ty, 1 - Math.exp(-dt * 6));
-      rig.rotation.set(rot.y, rot.x, 0); rig.position.y = -0.12 + Math.sin(time * 0.8) * 0.035;
+      rig.rotation.set(rot.y + ok * 0.1, rot.x - ok * (0.92 + Math.sin(time * 0.35) * 0.08), 0); rig.position.y = -0.12 + Math.sin(time * 0.8) * 0.035 + ok * (PORTRAIT ? 2.5 : 0.62);
       // camera: crane in from boot, or dive in/out of the screen
       mon.screen.getWorldPosition(screenW);
       const dive = tmp.copy(screenW).add(new THREE.Vector3(0, 0, 0.62));
       let k = tout > 0 ? ease(tout) : this.from === 'boot' ? 0 : 1 - ease(tin);
       const b2 = PORTRAIT ? tmp2.set(0, 1.6, 10.5) : base;
-      camera.position.lerpVectors(b2, dive, k);
+      camera.position.lerpVectors(b2, dive, k); camera.position.z += ok * (PORTRAIT ? 6.2 : 2.5) * (1 - k); camera.position.y += ok * 0.5 * (1 - k); cast.material.opacity = 1 - ok;
       if (this.from === 'boot' && tin < 1) camera.position.add(new THREE.Vector3(0, 1.2, 3).multiplyScalar(1 - ease(tin)));
       const lk = new THREE.Vector3().lerpVectors(PORTRAIT ? tmp3.set(0, 1.45, 0) : look, screenW, k);
       camera.lookAt(lk); camera.fov = lerp(40, 46, k); camera.updateProjectionMatrix();
@@ -489,7 +499,9 @@ sections.hero = (() => {
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
       // three-line headline that settles in line by line
-      const it = time - (this.t0 || 0);
+      const it = time - (this.t0 || 0), shut = 1 - ease(clamp01(open * 1.6));
+      this.drawParts(ease(clamp01((open - 0.6) / 0.4)) * openT);
+      ctx.globalAlpha = a * (openT || this.from !== 'boot' ? shut : 1); if (openT && open > 0.7) { ctx.restore(); return; }
       const lines = ['A Motion Designer,', 'Broadcasting Stories', 'from the Future'];
       const size = PORTRAIT ? 70 : W / H < 1.35 ? 64 : 80, lh = size * 1.02 * S;
       const y0 = H * (PORTRAIT ? 0.13 : 0.115) + size * 0.62 * S;
@@ -497,26 +509,43 @@ sections.hero = (() => {
         const k = ease(clamp01((it - 0.15 - i * 0.14) / 0.7));
         text(l, W / 2, y0 + i * lh + (1 - k) * 26 * S, { size, kind: 'serif', weight: 400, align: 'center', color: '#f2fbff', halo: 24, alpha: k, fit: W * 0.9 });
       });
-      // role line in HUD amber, under the serif headline
-      const kR = ease(clamp01((it - 0.6) / 0.6));
-      text('[ SAAS MOTION DESIGNER ]', W / 2, y0 + 2 * lh + 50 * S, { size: 20, align: 'center', color: AMBER, alpha: kR, fit: W * 0.9 });
-      // "scroll to inspect" with three pixel hands that light up one after another
-      const sy = y0 + 2 * lh + 100 * S, k4 = ease(clamp01((it - 0.75) / 0.6));
+      const kR = ease(clamp01((it - 0.6) / 0.6)), u = PORTRAIT ? CSSPX : S;
+      const ry = y0 + 2 * lh + (PORTRAIT ? 32 * CSSPX : 52 * S);
+      text(PORTRAIT ? 'SaaS films, explainers and 3D worlds' : 'SaaS motion designer. Product films, explainers and 3D worlds.', W / 2, ry, { size: 24, align: 'center', color: AMBER, alpha: kR, fit: W * 0.88 });
+      // two ways in: the work, or a message
+      const k4 = ease(clamp01((it - 0.8) / 0.6)), bh = PORTRAIT ? 52 * CSSPX : 62 * S, g = PORTRAIT ? 10 * CSSPX : 18 * S, by = ry + (PORTRAIT ? 20 * CSSPX : 26 * S);
+      const w1 = PORTRAIT ? W * 0.5 : 300 * S, w2 = PORTRAIT ? W * 0.88 - w1 - g : 210 * S, bx = W / 2 - (w1 + w2 + g) / 2;
       ctx.save(); ctx.globalAlpha *= k4;
-      const label = MOBILE ? 'Swipe to Inspect My Work' : 'Scroll to Inspect My Work';
-      font(22, 'serif', 400); const lw = ctx.measureText(label).width;
-      const cell = Math.max(2, Math.round(2.6 * S)), hw = 12 * cell, gap = 20 * S;
-      const total = PORTRAIT ? lw : lw + 30 * S + 3 * hw + 2 * gap, sx = W / 2 - total / 2;
-      text(label, sx, sy, { size: 22, kind: 'serif', weight: 400, color: '#e8f4ff', halo: 8 });
-      const shown = Math.floor(time * 2.2) % 5;
-      for (let i = 0; i < 3; i++) {
-        if (i >= shown) continue;
-        const hx = PORTRAIT ? W / 2 - (3 * hw + 2 * gap) / 2 + i * (hw + gap) : sx + lw + 30 * S + i * (hw + gap);
-        const hy = (PORTRAIT ? sy + 22 * S : sy - 24 * S) + Math.round(Math.sin(time * 6 + i) * 2 * S);
-        drawHand(hx, hy, cell, '#e8f4ff');
-      }
+      button('▶  SEE THE WORK', bx, by, w1, bh, () => go('work'), { color: AMBER, solid: true, size: 24, id: 'hero-work' });
+      button('SAY HELLO', bx + w1 + g, by, w2, bh, () => go('contact'), { color: '#eaf9ff', size: 24, id: 'hero-contact' });
+      // the invitation to open the machine
+      const oh = PORTRAIT ? 46 * CSSPX : 58 * S, ow = PORTRAIT ? W * 0.56 : 270 * S, ox = PORTRAIT ? W / 2 - ow / 2 : W * 0.735, oy = PORTRAIT ? barTop() - oh - 4 * CSSPX : H * 0.6;
+      if (!PORTRAIT) { ctx.strokeStyle = 'rgba(166,235,255,.6)'; ctx.lineWidth = Math.max(1, 1.5 * S); ctx.beginPath(); ctx.moveTo(ox, oy + oh / 2); ctx.lineTo(ox - 46 * S, oy + oh / 2); ctx.lineTo(ox - 80 * S, oy + oh / 2 + 30 * S); ctx.stroke(); }
+      button('◈  TAKE IT APART', ox, oy, ow, oh, () => this.toggle(), { size: 20, id: 'take-apart' });
       ctx.restore();
-      if (this.hoverScreen && pointer.seen) { text('click the screen to dive in', pointer.px + 18 * S, pointer.py - 14 * S, { size: 18, color: GREEN }); text('or type anything · drag it · power button', pointer.px + 18 * S, pointer.py + 12 * S, { size: 14, color: DIM }); }
+      if (this.hoverScreen && pointer.seen && !MOBILE) { text('click the screen to dive in', pointer.px + 18 * S, pointer.py - 14 * S, { size: 18, color: GREEN }); text('or type anything · drag it · power button', pointer.px + 18 * S, pointer.py + 12 * S, { size: 14, color: DIM }); }
+      ctx.restore();
+    },
+    // exploded view: each layer gets a label on a leader line
+    drawParts(k) {
+      if (k <= 0.01) return;
+      ctx.save(); ctx.globalAlpha *= k;
+      const u = PORTRAIT ? CSSPX : S, L = W * (PORTRAIT ? 0.06 : 0.05), pts = parts.labels.map((l, i) => { const v = parts.anchor(i).project(camera); return { l, x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H }; });
+      if (PORTRAIT) {
+        // phones: numbered dots on the machine, the list underneath
+        const lh = 27 * u, y0 = barTop() - 62 * u - pts.length * lh; shade(H, y0 - 60 * u, 0.95);
+        pts.forEach((p, i) => { ctx.fillStyle = 'rgba(2,8,13,.85)'; ctx.fillRect(p.x - 10 * u, p.y - 11 * u, 20 * u, 21 * u); box(p.x - 10 * u, p.y - 11 * u, 20 * u, 21 * u, { color: AMBER, lw: 1.5 }); text(String(i + 1), p.x, p.y + 5 * u, { size: 18, align: 'center', color: AMBER });
+          text((i + 1) + '  ' + p.l.a, L, y0 + i * lh, { size: 19, color: '#f2fbff', fit: W * 0.42 }); text(p.l.b, W - L, y0 + i * lh, { size: 17, align: 'right', color: DIM, fit: W * 0.44 }); });
+      } else [0, 1].forEach((side) => pts.filter((p) => (p.x > W * 0.5) === !!side).sort((p, q) => p.y - q.y).forEach((p, i, arr) => {
+        // laptops: two columns, ordered by height so the lines never cross
+        font(19); const tw = ctx.measureText(p.l.b).width; font(28); const lw = Math.max(tw, ctx.measureText(p.l.a).width), y = H * (arr.length > 1 ? 0.25 + i * 0.5 / (arr.length - 1) : 0.45), x = side ? W - L - lw : L, ex = side ? x - 18 * S : x + lw + 18 * S;
+        ctx.fillStyle = 'rgba(1,5,10,.8)'; ctx.fillRect(x - 14 * S, y - 34 * S, lw + 28 * S, 78 * S);
+        ctx.strokeStyle = 'rgba(255,179,71,.75)'; ctx.lineWidth = Math.max(1, 1.5 * S); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(ex + (side ? -40 : 40) * S, y); ctx.lineTo(ex, y); ctx.stroke();
+        ctx.fillStyle = AMBER; ctx.fillRect(p.x - 4 * S, p.y - 4 * S, 8 * S, 8 * S);
+        text(p.l.a, x, y - 2 * S, { size: 28, color: '#f2fbff' }); text(p.l.b, x, y + 30 * S, { size: 19, color: DIM });
+      }));
+      const t0y = PORTRAIT ? 92 * u : 150 * S; text('ANATOMY OF A MOTION DESIGNER', W / 2, t0y, { size: 44, kind: 'bs', align: 'center', color: AMBER, fit: W * 0.88 });
+      const bw = PORTRAIT ? W * 0.56 : 300 * S, bh = PORTRAIT ? 46 * u : 58 * S; button('PUT IT BACK', W / 2 - bw / 2, PORTRAIT ? barTop() - bh - 4 * u : H - 80 * S - bh / 2 + 23 * S, bw, bh, () => this.toggle(), { color: AMBER, solid: true, size: 22, id: 'put-back' });
       ctx.restore();
     },
     onDown() { drag = { x: pointer.px, y: pointer.py, rx: dragRot.x, ry: dragRot.y }; },
@@ -529,6 +558,7 @@ sections.hero = (() => {
       if (powerT > 0.5) go('work');
     },
     onKey(e) {
+      if (e.key === 'Escape' && openT) { this.toggle(); return true; }
       if (e.key.length === 1) { typed += e.key; kb.press(e.key); lastType = time; return true; }
       if (e.key === 'Backspace') { typed = typed.slice(0, -1); lastType = time; return true; }
       if (e.key === 'Enter') { typed += '\n'; lastType = time; kb.press(' '); return true; }
@@ -537,46 +567,62 @@ sections.hero = (() => {
   };
 })();
 
-// ---------------- WORK: curved film strip of live project loops
+// ---------------- WORK: a film strip you browse, in a room lit by the project on screen
 sections.work = (() => {
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x02040a);
   const camera = persp(52); camera.position.set(0, 0, 0);
-  scene.add(O.makeSky(0x02030b, 0x0b2a4a));
-  const stars = O.makeStars(MOBILE ? 400 : 900, 50); scene.add(stars);
-  const grid = O.makeGridFloor({ y: -2.3, size: 0.8, fade: 16, opacity: 0.45 }); scene.add(grid);
-  const dust = O.makeDust(200, 10); dust.points.position.z = -4; scene.add(dust.points);
-  const items = PROJECTS.map((p) => ({ tex: p.poster, aspect: p.aspect }));
-  const strip = O.makeStrip(items, { R: 6, h: 1.5 });
-  const back = O.makeStrip(items.concat(items), { R: 9, h: 1.3, opacity: 0.13, wave: 0.08 });
-  back.panels.forEach((m) => (m.material.uniforms.bright.value = 0.55));
+  const sky = O.makeSky(0x02030b, 0x0b2a4a); scene.add(sky);
+  scene.add(O.makeStars(MOBILE ? 300 : 700, 50));
+  const grid = O.makeGridFloor({ y: -2.3, size: 0.8, fade: 16, opacity: 0.55 }); scene.add(grid);
+  const dust = O.makeDust(MOBILE ? 80 : 200, 10); dust.points.position.z = -4; scene.add(dust.points);
+  // light spill: the poster's smallest mip levels, stretched behind the film
+  const spill = new THREE.Mesh(new THREE.PlaneGeometry(26, 15), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending,
+    uniforms: { a: { value: PROJECTS[0].poster }, b: { value: PROJECTS[0].poster }, k: { value: 1 }, acc: { value: new THREE.Color() } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: `uniform sampler2D a,b; uniform float k; uniform vec3 acc; varying vec2 vUv;
+      vec3 soft(sampler2D t, vec2 u){ vec3 s=vec3(0.); for(int i=0;i<6;i++){ float r=float(i)*1.047; s+=textureLod(t,u+vec2(cos(r),sin(r))*.07,7.).rgb; } return s/6.; }
+      void main(){ vec3 c=mix(soft(a,vUv),soft(b,vUv),k); float l=dot(c,vec3(.3,.59,.11));
+        c=c*.45+acc*(.10+l*.35); float f=smoothstep(.5,.0,length(vUv-.5)); gl_FragColor=vec4(c*f*f*.55,1.); }`,
+  }));
+  spill.position.set(0, 0.4, -9); scene.add(spill);
+  const strip = O.makeStrip(PROJECTS.map((p) => ({ tex: p.poster, aspect: p.aspect })), { R: 6, h: 1.5 });
+  scene.environment = envTex; scene.environmentIntensity = 0.55;
+  const reelLight = new THREE.DirectionalLight(0xffffff, 1.6); reelLight.position.set(-2, 4, 5); scene.add(reelLight);
+  const reels = strip.ends.map((th, i) => { const r = M.makeReel(1.12), a = th + (i ? 0.13 : -0.13); r.group.position.set(Math.sin(a) * 5.75, -0.12, Math.cos(a) * 5.75); r.group.rotation.y = a; strip.group.add(r.group); return r; });
   const holder = new THREE.Group(); holder.add(strip.group); strip.group.position.z = -6; scene.add(holder);
-  holder.position.z = -4.3;
-  const backHolder = new THREE.Group(); backHolder.add(back.group); back.group.position.z = -9; backHolder.position.set(0, 2.1, -8); backHolder.rotation.z = 0.12; scene.add(backHolder);
-  holder.position.y = -0.25; holder.rotation.z = -0.09; holder.rotation.x = 0.04;
-  let cueY = null, idx = 0, off = 0, offV = 0, drag = null, titleT = 1, lastIdx = 0, hovered = -1;
-  // first-visit coach: a swiping hand + a little wiggle of the strip, gone after the first browse
-  let coach = (() => { try { return !localStorage.getItem('ps_browsed'); } catch (_) { return true; } })(), coachT = 0, nudgeT = 0;
+  holder.rotation.z = -0.045; holder.rotation.x = 0.03;
+  const acc = new THREE.Color(PROJECTS[0].accent), accT = new THREE.Color(), night = new THREE.Color(0x061222);
+  let idx = 0, off = 0, offV = 0, drag = null, titleT = 1, hovered = -1, D = 0, stripY = 0.4, vel = 0, lastOff = 0, reelA = 0;
+  // the browse hint stays until the visitor has moved the film once
+  let coach = (() => { try { return !localStorage.getItem('ps_browsed'); } catch (_) { return true; } })(), nudgeT = 0;
   const browsed = () => { if (!coach) return; coach = false; try { localStorage.setItem('ps_browsed', '1'); } catch (_) {} };
-  const badge = new THREE.Box3(), bv = new THREE.Vector3(); let badgePos = null;
-  const setIdx = (i) => { const n = Math.max(0, Math.min(PROJECTS.length - 1, i)); if (n !== idx) { lastIdx = idx; idx = n; titleT = 0; } };
+  const setIdx = (i) => {
+    const n = Math.max(0, Math.min(PROJECTS.length - 1, i)); if (n === idx) return;
+    idx = n; titleT = 0; const u = spill.material.uniforms; u.a.value = u.b.value; u.b.value = PROJECTS[n].poster; u.k.value = 0;
+  };
 
   return {
     scene, camera,
     get idx() { return idx; }, setIdx,
-    enter() { coachT = 0; nudgeT = coach ? 0 : 99; },
+    enter() { nudgeT = coach ? 0 : 99; },
     update(dt, { tin, tout }) {
-      coachT += dt; nudgeT += dt;
-      if (coach && coachT > 9) browsed();
-      const nudge = nudgeT > 0.9 && nudgeT < 2.6 ? Math.sin((nudgeT - 0.9) * 7.4) * 0.05 * (1 - (nudgeT - 0.9) / 1.7) : 0;
+      nudgeT += dt;
+      const nudge = nudgeT > 0.9 && nudgeT < 2.6 ? Math.sin((nudgeT - 0.9) * 7.4) * 0.06 * (1 - (nudgeT - 0.9) / 1.7) : 0;
       const target = -strip.thetas[idx] + (drag ? drag.extra : 0) + nudge;
       if (drag) off = target; else { offV += (target - off) * 90 * dt; offV *= Math.exp(-dt * 11); off += offV * dt; }
+      const sp = drag ? (off - lastOff) / Math.max(dt, 1e-3) : offV; lastOff = off; vel = lerp(vel, Math.max(-1, Math.min(1, sp * 0.22)), 1 - Math.exp(-dt * 9));
+      strip.velU.value = REDUCED ? 0 : vel; strip.curlU.value = REDUCED ? 0 : Math.pow(1 - tin, 2) + tout * tout * 0.7;
+      reelA += dt * (0.35 + vel * 9); reels.forEach((r) => { r.group.rotation.z = reelA; r.edge.material.color.copy(acc); });
       strip.group.rotation.y = off;
-      back.group.rotation.y = -off * 0.5 - time * 0.015;
       strip.panels.forEach((m) => { m.material.uniforms.time.value = time; });
       strip.bandU.time.value = time; grid.material.uniforms.time.value = time; dust.update(dt, time);
-      camera.position.z = PORTRAIT ? 4.2 : 0; camera.position.y = PORTRAIT ? 0.25 : 0;
-      back.panels.forEach((m) => (m.material.uniforms.time.value = time));
-      back.band.material.uniforms.time.value = time;
+      // the project's colour washes over the sky, the floor and the light behind the film
+      const soft = 1 - Math.exp(-dt * 3.5);
+      acc.lerp(accT.set(PROJECTS[idx].accent), soft);
+      sky.material.uniforms.hor.value.copy(night).lerp(acc, 0.13);
+      grid.material.uniforms.color.value.copy(acc);
+      spill.material.uniforms.acc.value.copy(acc); spill.material.uniforms.k.value = lerp(spill.material.uniforms.k.value, 1, soft);
       // live video only on the 3 nearest panels
       const near = [];
       strip.panels.forEach((m, i) => {
@@ -585,241 +631,246 @@ sections.work = (() => {
         if (close) { near.push(v.v); u.map.value = v.frame ? v.tex : p.poster; } else { if (!v.v.paused && cur !== 'project') v.v.pause(); u.map.value = p.poster; }
         const hov = i === hovered ? 1 : 0;
         u.hover.value = lerp(u.hover.value, hov, 1 - Math.exp(-dt * 10));
-        u.bright.value = lerp(u.bright.value, i === idx ? 1.0 : 0.5 + hov * 0.4, 1 - Math.exp(-dt * 8));
-        const s = 1 + u.hover.value * 0.035; m.scale.set(s, s, s);
+        u.bright.value = lerp(u.bright.value, i === idx ? 1.12 : 0.3 + hov * 0.4, 1 - Math.exp(-dt * 8));
+        const s = 1 + u.hover.value * 0.03; m.scale.set(s, s, s);
       });
       playAll(near);
       titleT = Math.min(1, titleT + dt * 2.6);
-      // entry: the strip flies out of the monitor glass; exit: it lifts away
-      const e = ease(tin), x = ease(tout);
-      holder.position.z = -4.3 + (1 - e) * 3.2 - x * 1.5; holder.position.y = -0.25 + x * 1.6;
+      // the camera distance suits the project's shape, so tall videos are as big as wide ones on a phone
+      const tan = Math.tan(THREE.MathUtils.degToRad(26)), tall = PROJECTS[idx].portrait;
+      const want = PORTRAIT ? (tall ? 1.71 / ((H / W < 1.95 ? 0.31 : 0.37) * 2 * tan) : 2.67 / (0.84 * 2 * tan * W / H)) : Math.max(3.55, 2.67 / (0.62 * 2 * tan * W / H));
+      D = D ? lerp(D, want, 1 - Math.exp(-dt * 5)) : want;
+      const vis = 2 * tan * D, e = ease(tin), x = ease(tout); stripY = PORTRAIT ? (H / W < 1.95 ? 0.32 : 0.365) : 0.4;
+      holder.position.set(0, (0.5 - stripY) * vis + x * 1.6, -D + (1 - e) * Math.min(2.6, D * 0.6) - x * 1.5);
       holder.rotation.y = (1 - e) * 0.6; holder.scale.setScalar(lerp(0.55, 1, e));
       camera.rotation.x = -x * 0.2;
       const h = pick(camera, strip.panels);
-      hovered = h ? h.object.userData.index : -1;
-      badge.setFromObject(strip.panels[idx]); bv.set((badge.min.x + badge.max.x) / 2, badge.min.y, badge.max.z).project(camera);
-      badgePos = bv.z < 1 ? [(bv.x + 1) / 2 * W, (1 - bv.y) / 2 * H] : null;
+      hovered = h && !(MOBILE && !pointer.down) ? h.object.userData.index : -1;
       wantPointer = wantPointer || hovered >= 0 || !!drag;
     },
     drawUI(a) {
-      const p = PROJECTS[idx], t = ease(titleT);
-      ctx.save(); ctx.globalAlpha = a;
-      text(p.title, W / 2, H * 0.2 - (1 - t) * 30 * S, { size: 88, kind: 'bs', align: 'center', glow: 26, color: '#eaf9ff', alpha: t, fit: W * 0.9 });
-      ctx.save(); ctx.globalAlpha *= t;
-      { const bw = Math.min(W * 0.92, (PORTRAIT ? W * 0.9 : 760 * S)), by0 = H * 0.2 + 18 * S;
-        ctx.save(); ctx.globalAlpha *= 0.62; ctx.fillStyle = '#01060d'; ctx.fillRect(W / 2 - bw / 2, by0, bw, 76 * S); ctx.restore(); }
-      font(24); const cw = ctx.measureText(p.cat + '  •  ').width, vw = ctx.measureText('View project →').width;
-      const sep = PORTRAIT ? ' · ' : '   ·   ', meta = (p.client ? 'CLIENT: ' + p.client.toUpperCase() + sep : '') + (p.portrait ? '9:16 VERTICAL' : '16:9') + sep + p.year;
+      const p = PROJECTS[idx], t = ease(titleT), n = PROJECTS.length, c = '#' + acc.getHexString();
+      const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L;
+      ctx.save(); ctx.globalAlpha = a; shade(H, H * (PORTRAIT ? 0.5 : 0.58), 0.92); shade(0, H * 0.14, 0.7);
+      // everything is stacked upwards from the bottom bar, so nothing can collide with it
+      const railY = barTop() - (PORTRAIT ? 20 * CSSPX : 34 * S), seg = (R - L) / n;
+      PROJECTS.forEach((q, i) => {
+        const x = L + i * seg, on = i === idx, hv = hot(x, railY - 14 * S, seg, 28 * S), hh = Math.max(2, Math.round((on ? 6 : hv ? 5 : 3) * S));
+        ctx.fillStyle = on ? c : i < idx ? 'rgba(234,249,255,.55)' : hv ? '#fff' : 'rgba(166,235,255,.28)';
+        ctx.fillRect(Math.round(x), Math.round(railY - hh / 2), Math.round(seg - 6 * S), hh);
+        region(x, railY - Math.max(14 * S, 12 * CSSPX), seg, Math.max(28 * S, 24 * CSSPX), () => { browsed(); setIdx(i); }, 'rail:' + i);
+      });
+      const count = String(idx + 1).padStart(2, '0') + ' / ' + String(n).padStart(2, '0');
+      const meta = (p.client ? p.client + '  ·  ' : '') + p.year;
+      const hint = MOBILE ? '⟵  SWIPE TO BROWSE  ⟶' : '⟵  DRAG, SCROLL OR ARROW KEYS  ⟶';
+      const blink = coach ? 0.65 + 0.35 * Math.sin(time * 4) : 0;
       if (PORTRAIT) {
-        // phones: one line each, centred, shrunk to fit the width
-        text(p.cat, W / 2, H * 0.2 + 46 * S, { size: 24, align: 'center', color: CYAN, fit: W * 0.9 });
-        text(meta, W / 2, H * 0.2 + 82 * S, { size: 16, align: 'center', color: DIM, fit: W * 0.8 });
-        { // phones: a solid, thumb-sized button
-          font(24); const lbl = '▶  VIEW PROJECT', bw2 = Math.min(W * 0.8, ctx.measureText(lbl).width + 60 * S), bh2 = Math.max(52 * S, 50 * CSSPX), bx2 = W / 2 - bw2 / 2, by2 = H * 0.71 - bh2 / 2;
-          ctx.save(); ctx.globalAlpha *= 0.85 + 0.15 * Math.sin(time * 3); ctx.fillStyle = 'rgba(109,255,156,.16)'; ctx.fillRect(bx2, by2, bw2, bh2); ctx.restore();
-          box(bx2, by2, bw2, bh2, { color: GREEN, lw: 2 });
-          text(lbl, W / 2, H * 0.71 + 8 * S, { size: 24, align: 'center', color: GREEN, glow: 14 });
-          region(bx2 - 10 * S, by2 - 8 * S, bw2 + 20 * S, bh2 + 16 * S, () => openProject(idx), 'View project');
-        }
+        const bh = 52 * CSSPX, by = railY - 22 * CSSPX - bh;
+        button('▶  WATCH THIS PROJECT', L, by, R - L, bh, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
+        const my = by - 20 * CSSPX;
+        text(meta, L, my, { size: 18, color: DIM, alpha: t, fit: R - L });
+        text(p.cat, L, my - 22 * CSSPX, { size: 20, color: '#f2fbff', alpha: t, fit: R - L });
+        text(p.title, L, my - 50 * CSSPX + (1 - t) * 14 * S, { size: 92, kind: 'bs', color: '#f2fbff', alpha: t, fit: R - L });
+        const iy = my - 94 * CSSPX;
+        text(count, L, iy, { size: 18, color: c });
+        if (coach) text(hint, R, iy, { size: 18, align: 'right', color: AMBER, alpha: blink, fit: W * 0.6 });
       } else {
-        const sx = W / 2 - (cw + vw) / 2;
-        text(p.cat + '  •  ', sx, H * 0.2 + 46 * S, { size: 24, color: CYAN });
-        link('View project →', sx + cw, H * 0.2 + 46 * S, () => openProject(idx), { size: 24, color: GREEN });
-        text(meta, W / 2, H * 0.2 + 82 * S, { size: 16, align: 'center', color: DIM });
+        const my = railY - 44 * S, ty = my - 46 * S;
+        const bw = 330 * S, bh = 72 * S;
+        button('▶  WATCH PROJECT', R - bw, my - bh + 8 * S, bw, bh, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
+        text(p.title, L, ty + (1 - t) * 24 * S, { size: 100, kind: 'bs', color: '#f2fbff', alpha: t, fit: W * 0.62 });
+        const w1 = text(p.cat, L, my, { size: 22, color: '#f2fbff', alpha: t });
+        text(meta, L + w1 + 36 * S, my, { size: 22, color: DIM, alpha: t });
+        const w2 = text(count, L, ty - 88 * S, { size: 20, color: c });
+        if (coach) text(hint, L + w2 + 36 * S, ty - 88 * S, { size: 18, color: AMBER, alpha: blink });
       }
-      ctx.restore();
-      // arrows + pager
-      const ay = PORTRAIT ? H * 0.855 : H * 0.88, bh = (PORTRAIT ? 64 : 52) * S, bw = 150 * S, aby = PORTRAIT ? H * 0.785 : ay;
-      [[-1, W * 0.05, '◂ PREV'], [1, W * 0.95 - bw, 'NEXT ▸']].forEach(([d, x, label]) => {
-        const end = (d < 0 && idx === 0) || (d > 0 && idx === PROJECTS.length - 1);
-        const hov = !end && hoverIn(x, aby - bh / 2, bw, bh);
-        ctx.save(); ctx.globalAlpha *= end ? 0.3 : 1;
-        if (hov) { ctx.fillStyle = 'rgba(166,235,255,.14)'; ctx.fillRect(x, aby - bh / 2, bw, bh); }
-        box(x, aby - bh / 2, bw, bh, { color: hov ? '#fff' : CYAN, lw: 2 });
-        text(label, x + bw / 2, aby + 7 * S, { size: 20, align: 'center', color: hov ? '#fff' : CYAN });
-        ctx.restore();
-        if (!end) region(x, aby - bh / 2, bw, bh, () => { browsed(); setIdx(idx + d); }, d < 0 ? 'prev' : 'next');
-      });
-      // OPEN badge under the centre panel: on hover with a mouse, always on touch screens
-      if (badgePos && !drag && !PORTRAIT) {
-        const show = MOBILE ? 1 : (hovered === idx ? 1 : 0);
-        if (show) {
-          const lbl = MOBILE ? 'TAP TO OPEN ▸' : '▶ OPEN PROJECT', [bx, byy] = badgePos;
-          font(18); const tw = ctx.measureText(lbl).width + 28 * S, th = 34 * S, yy = Math.min(byy + 14 * S, ay - bh);
-          ctx.save(); ctx.globalAlpha *= MOBILE ? 0.75 + 0.25 * Math.sin(time * 4) : 1;
-          ctx.fillStyle = GREEN; ctx.fillRect(bx - tw / 2, yy, tw, th);
-          text(lbl, bx, yy + th / 2 + 6 * S, { size: 18, align: 'center', color: '#02140a', glow: 0 });
-          ctx.restore();
-          region(bx - tw / 2, yy, tw, th, () => openProject(idx), 'open-badge');
-        }
-      }
-      // first visit: a hand swiping across the strip
-      if (coach && coachT > 0.6) {
-        const k = clamp01((coachT - 0.6) / 0.4) * clamp01((9 - coachT) / 0.6);
-        const cx = W / 2 + Math.sin(coachT * 2.4) * 70 * S, cy = H * 0.56;
-        ctx.save(); ctx.globalAlpha *= k;
-        ctx.fillStyle = 'rgba(1,6,13,.78)'; const cw2 = (PORTRAIT ? W * 0.88 : 700 * S); ctx.fillRect(W / 2 - cw2 / 2, cy - 64 * S, cw2, 128 * S);
-        box(W / 2 - cw2 / 2, cy - 64 * S, cw2, 128 * S, { color: AMBER, lw: 1.5, alpha: 0.7 });
-        text('⟵   ' + (MOBILE ? 'SWIPE' : 'DRAG') + ' TO BROWSE   ⟶', cx, cy - 14 * S, { size: 26, align: 'center', color: AMBER, fit: cw2 * 0.92 });
-        text(MOBILE ? 'tap the centre screen to open' : 'click the centre screen to open  ·  ← → keys too', W / 2, cy + 30 * S, { size: 16, align: 'center', color: CYAN, fit: cw2 * 0.92 });
-        ctx.restore();
-      }
-      PROJECTS.forEach((_, i) => {
-        const x = W / 2 + (i - (PROJECTS.length - 1) / 2) * 22 * S;
-        ctx.save(); ctx.fillStyle = i === idx ? '#fff' : DIM; ctx.shadowColor = CYAN; ctx.shadowBlur = 0;
-        ctx.beginPath(); ctx.arc(x, ay, (i === idx ? 5 : 3.5) * S, 0, 7); ctx.fill(); ctx.restore();
-        region(x - 9 * S, ay - 12 * S, 18 * S, 24 * S, () => setIdx(i));
-      });
-      const cnt = String(idx + 1).padStart(2, '0') + ' / ' + String(PROJECTS.length).padStart(2, '0');
-      // counter sits beside the dots, so the row under them is free for the swipe-up instruction
-      text(cnt, W / 2 - (PROJECTS.length / 2) * 22 * S - 18 * S, ay + 6 * S, { size: 16, align: 'right', color: DIM });
-      cueY = PORTRAIT ? Math.min(ay + 64 * S, H - 74 * S) : ay + 52 * S;
+      // previous / next sit on the film itself, at its own height
+      const aw = PORTRAIT ? 40 * CSSPX : 64 * S, ah = PORTRAIT ? 64 * CSSPX : 104 * S, ay = H * stripY - ah / 2, ex = PORTRAIT ? W * 0.025 : W * 0.03;
+      if (idx > 0) button('◂', ex, ay, aw, ah, () => { browsed(); setIdx(idx - 1); }, { size: 34, id: 'prev' });
+      if (idx < n - 1) button('▸', W - ex - aw, ay, aw, ah, () => { browsed(); setIdx(idx + 1); }, { size: 34, id: 'next' });
       ctx.restore();
     },
     atEnd() { return idx === PROJECTS.length - 1; },
-    cueY() { return cueY; },
     onWheel(dir) {
       if ((dir > 0 && idx < PROJECTS.length - 1) || (dir < 0 && idx > 0)) { browsed(); setIdx(idx + dir); return true; }
       return false;
     },
-    onDown() { drag = { x: pointer.px, start: idx, extra: 0 }; browsed(); },
-    onMove() { if (!drag) return; const dpx = (pointer.px - drag.x) / CSSPX; drag.extra = Math.abs(dpx) < 14 && !drag.live ? 0 : (drag.live = true, (pointer.px - drag.x) / W * 2.2); },
+    onDown() { drag = { x: pointer.px, start: idx, extra: 0 }; },
+    onMove() { if (!drag) return; const dpx = (pointer.px - drag.x) / CSSPX; drag.extra = Math.abs(dpx) < 14 && !drag.live ? 0 : (drag.live = true, (pointer.px - drag.x) / W * (PORTRAIT ? 1.1 : 1.6)); },
     onUp() {
       if (!drag) return;
-      const moved = drag.extra; drag = null;
-      off = -strip.thetas[idx] + moved; offV = 0;
-      let best = 0; strip.thetas.forEach((t, i) => { if (Math.abs(t + off) < Math.abs(strip.thetas[best] + off)) best = i; }); setIdx(best);
+      const { extra: moved, live } = drag; drag = null; if (!live) return;
+      browsed(); off = -strip.thetas[idx] + moved; offV = 0;
+      let best = 0; strip.thetas.forEach((t, i) => { if (Math.abs(t + off) < Math.abs(strip.thetas[best] + off)) best = i; });
+      // a short flick still moves one project
+      if (best === idx && Math.abs(moved) > 0.09) best = idx - Math.sign(moved);
+      setIdx(best);
     },
     onClick() {
       const h = pick(camera, strip.panels); if (!h) return;
-      const i = h.object.userData.index; if (i === idx) openProject(i); else setIdx(i);
+      const i = h.object.userData.index; if (i === idx) openProject(i); else { browsed(); setIdx(i); }
     },
     onKey(e) { if (e.key === 'ArrowRight') { browsed(); setIdx(idx + 1); return true; } if (e.key === 'ArrowLeft') { browsed(); setIdx(idx - 1); return true; } if (e.key === 'Enter') { openProject(idx); return true; } return false; },
   };
 })();
 
 // ---------------- PROJECT page (overlay, not in the scroll order)
-function openProject(i) { sections.project.i = i; go('project', { dur: REDUCED ? 0.4 : 0.9 }); }
+const hexRGB = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function openProject(i) { sections.project.set(i, true); go('project', { dur: REDUCED ? 0.4 : 0.9 }); }
 sections.project = (() => {
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x020409);
-  const camera = persp();
+  const camera = persp(50); camera.position.set(0, 0, 5);
+  const grid = O.makeGridFloor({ y: -1.7, size: 0.6, fade: 7, opacity: 0.3 }); scene.add(grid);
+  const mmss = (s) => { s = Math.max(0, s | 0); return ((s / 60) | 0) + ':' + String(s % 60).padStart(2, '0'); };
+  const N = PROJECTS.length;
   return {
     scene, camera, i: 0, fit: 1, fitKey: '',
-    update() { if (origOpen) return; const v = vids[PROJECTS[this.i].id].v; playAll([v]); },
+    set(i, quiet) {
+      this.i = (i + N) % N; sections.work.setIdx(this.i); TINT.project = hexRGB(PROJECTS[this.i].accent);
+      if (!quiet) { flashV = 0.35; lastVel = 1; SFX.thunk(); }
+    },
+    update() {
+      grid.material.uniforms.time.value = time; grid.material.uniforms.color.value.set(PROJECTS[this.i].accent);
+      PROJECTS.forEach((p, i) => { if (i !== this.i && !vids[p.id].v.paused) vids[p.id].v.pause(); });
+      if (!origOpen) playAll([vids[PROJECTS[this.i].id].v]);
+    },
     drawUI(a) {
-      const p = PROJECTS[this.i], v = vids[p.id].v, n = PROJECTS[(this.i + 1) % PROJECTS.length];
-      ctx.save(); ctx.globalAlpha = a;
-      // media frame (left)
-      // wide screens: media left, text right. Narrow screens: media on top, text below.
-      const narrow = W / H < 1.35;
-      const mx = W * 0.06, my = H * 0.13;
-      // fit: shrinks the player a little each frame while the text below would hit the next-project bar
+      const p = PROJECTS[this.i], v = vids[p.id].v, c = p.accent, narrow = W / H < 1.35, tall = !!p.portrait;
+      const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L, u = PORTRAIT ? CSSPX : S;   // u: phones measure in thumbs, laptops in design px
       const key = this.i + ':' + W + 'x' + H; if (key !== this.fitKey) { this.fitKey = key; this.fit = 1; }
-      let mw, mhh;
-      if (narrow) { mhh = H * (p.portrait ? (PORTRAIT ? 0.34 : 0.4) : 0.34) * this.fit; mw = p.portrait ? mhh * 9 / 16 : Math.min(W * 0.88, mhh * 16 / 9); mhh = p.portrait ? mhh : mw * 9 / 16; }
-      else if (p.portrait) { mhh = H * 0.7; mw = mhh * 9 / 16; }
-      else { mw = Math.min(W * 0.6, H * 0.68 * 16 / 9); mhh = mw * 9 / 16; }
-      // the video itself is composited at full resolution in the compose pass
-      const U = composeMat.uniforms;
-      const live = v.readyState >= 2 && vids[p.id].frame; U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mhh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = a;   // poster until the clip streams in
-      box(mx - 8 * S, my - 8 * S, mw + 16 * S, mhh + 16 * S, { color: CYAN, lw: 2 });
-      // ENHANCE: hover the footage to scan it with a magnifier, like an old photo analyser
-      if (pointer.seen && hoverIn(mx, my, mw, mhh)) {
-        const Z = 3, lw = Math.round(mw * (p.portrait ? 0.62 : 0.34)), lh = Math.round(lw * 0.75);
-        const corner = pointer.px > mx + mw - lw - 30 * S && pointer.py > my + mhh - lh - 30 * S;
-        const lx = corner ? mx + 12 * S : mx + mw - lw - 12 * S, ly = corner ? my + 12 * S : my + mhh - lh - 12 * S;
-        U.lRect.value.set(lx / W, 1 - (ly + lh) / H, (lx + lw) / W, 1 - ly / H); U.lZ.value = Z; U.lAmt.value = a;
-        U.lC.value.set((pointer.px - mx) / mw, 1 - (pointer.py - my) / mhh);
-        ctx.save(); ctx.fillStyle = 'rgba(255,179,71,.55)';
-        ctx.fillRect(Math.round(mx), Math.round(pointer.py), Math.round(mw), 1); ctx.fillRect(Math.round(pointer.px), Math.round(my), 1, Math.round(mhh));
+      ctx.save(); ctx.globalAlpha = a;
+      // top row: the way back, and where you are
+      const th = PORTRAIT ? 44 * CSSPX : 54 * S, ty0 = PORTRAIT ? 22 * CSSPX : 40 * S;
+      button('◂  ALL WORK', L, ty0, PORTRAIT ? 124 * CSSPX : 200 * S, th, () => go('work', { dur: 0.8 }), { size: 20, id: 'close' });
+      text(String(this.i + 1).padStart(2, '0') + ' / ' + String(N).padStart(2, '0'), R, ty0 + th * 0.64, { size: 20, align: 'right', color: c });
+      // bottom row: previous and next project, each with its own frame
+      const nh = PORTRAIT ? 62 * CSSPX : 112 * S, nb = H - (PORTRAIT ? 22 * CSSPX : 40 * S), ny = nb - nh, gap = PORTRAIT ? 8 * CSSPX : 20 * S, nw = (R - L - gap) / 2;
+      [[-1, L, '◂ PREVIOUS'], [1, L + nw + gap, 'NEXT ▸']].forEach(([d, x, lab]) => {
+        const q = PROJECTS[(this.i + d + N) % N], hv = hot(x, ny, nw, nh), img = q.poster.image, pad = 6 * u, ih = nh - 2 * pad, iw = PORTRAIT ? ih * 0.9 : ih * 1.5;
+        ctx.save(); plate(x, ny, nw, nh, 12 * u); ctx.fillStyle = hv ? 'rgba(166,235,255,.16)' : 'rgba(6,16,24,.82)'; ctx.fill();
+        ctx.strokeStyle = hv ? '#fff' : 'rgba(166,235,255,.4)'; ctx.lineWidth = Math.max(1, 1.5 * S); ctx.stroke(); ctx.clip();
+        const ix = d < 0 ? x + pad : x + nw - pad - iw;
+        if (img && img.width) { const s = Math.max(iw / img.width, ih / img.height), sw = iw / s, sh = ih / s; ctx.globalAlpha *= hv ? 1 : 0.75; ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, ix, ny + pad, iw, ih); }
         ctx.restore();
-        const tw2 = lw / Z, th2 = lh / Z;
-        box(pointer.px - tw2 / 2, pointer.py - th2 / 2, tw2, th2, { color: AMBER, lw: 1.5 });
+        const tx = d < 0 ? ix + iw + 12 * u : ix - 12 * u, al = d < 0 ? 'left' : 'right', fw = nw - iw - 26 * u;
+        text(lab, tx, ny + nh * 0.4, { size: 16, align: al, color: q.accent, fit: fw });
+        text(q.title, tx, ny + nh * 0.74, { size: PORTRAIT ? 30 : 38, kind: 'bs', align: al, color: hv ? '#fff' : '#eaf9ff', fit: fw });
+        region(x, ny, nw, nh, () => this.set(this.i + d), d < 0 ? 'prev-project' : 'next-project');
+      });
+
+      // player
+      const T = ty0 + th + (PORTRAIT ? 18 * CSSPX : 34 * S), B = ny - (PORTRAIT ? 14 * CSSPX : 34 * S), scrub = PORTRAIT ? 30 * CSSPX : 46 * S;
+      let mw, mh, mx = L;
+      if (narrow) { if (tall) { mh = (B - T) * 0.56 * this.fit; mw = mh * 9 / 16; } else { mw = (R - L) * Math.min(1, this.fit); mh = mw * 9 / 16; if (mh > (B - T) * 0.5) { mh = (B - T) * 0.5; mw = mh * 16 / 9; } } }
+      else if (tall) { mh = B - T - scrub; mw = mh * 9 / 16; mx = W * 0.17; }
+      else { mw = Math.min(W * 0.58, (B - T - scrub) * 16 / 9); mh = mw * 9 / 16; }
+      const my = narrow || tall ? T : T + (B - T - scrub - mh) / 2;
+      const U = composeMat.uniforms, live = v.readyState >= 2 && vids[p.id].frame;
+      U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = a;   // poster until the clip streams in
+      box(mx - 4 * S, my - 4 * S, mw + 8 * S, mh + 8 * S, { color: c, lw: 2 });
+      // ENHANCE: hover the footage to scan it with a magnifier, like an old photo analyser
+      if (pointer.seen && !MOBILE && hoverIn(mx, my, mw, mh)) {
+        const Z = 3, lw = Math.round(mw * (tall ? 0.62 : 0.34)), lh = Math.round(lw * 0.75);
+        const corner = pointer.px > mx + mw - lw - 30 * S && pointer.py > my + mh - lh - 30 * S;
+        const lx = corner ? mx + 12 * S : mx + mw - lw - 12 * S, ly = corner ? my + 12 * S : my + mh - lh - 12 * S;
+        U.lRect.value.set(lx / W, 1 - (ly + lh) / H, (lx + lw) / W, 1 - ly / H); U.lZ.value = Z; U.lAmt.value = a;
+        U.lC.value.set((pointer.px - mx) / mw, 1 - (pointer.py - my) / mh);
+        ctx.save(); ctx.fillStyle = 'rgba(255,179,71,.55)';
+        ctx.fillRect(Math.round(mx), Math.round(pointer.py), Math.round(mw), 1); ctx.fillRect(Math.round(pointer.px), Math.round(my), 1, Math.round(mh));
+        ctx.restore();
+        box(pointer.px - lw / Z / 2, pointer.py - lh / Z / 2, lw / Z, lh / Z, { color: AMBER, lw: 1.5 });
         box(lx, ly, lw, lh, { color: AMBER, lw: 2 });
-        const cx = Math.round((pointer.px - mx) / mw * 999), cy = Math.round((pointer.py - my) / mhh * 999);
-        text('ENHANCE  ' + String(cx).padStart(3, '0') + '-' + String(cy).padStart(3, '0') + '   x' + Z.toFixed(1), lx, ly - 8 * S, { size: 14, color: AMBER });
+        text('ENHANCE  x' + Z.toFixed(1), lx, ly - 8 * S, { size: 14, color: AMBER });
       }
-      text('▶ PLAYBACK  ' + String(this.i + 1).padStart(2, '0') + '/' + String(PROJECTS.length).padStart(2, '0'), mx, my - 22 * S, { size: 18, color: DIM });
-      let origH = 0;   // phones: space taken by the full-width button under the player
-      if (PORTRAIT) { // phones: a thumb-sized, full-width button right under the player
-        // vertical videos leave room beside the player: a tall button there keeps the player big; wide videos get one underneath
-        const beside = mw < W * 0.55;
-        const ox = beside ? mx + mw + 22 * S : mx, ow = beside ? W * 0.94 - ox : W * 0.88;
-        const oh = beside ? Math.min(mhh, Math.max(150 * S, 130 * CSSPX)) : Math.max(54 * S, 52 * CSSPX), oy = beside ? my + mhh / 2 - oh / 2 : my + mhh + 18 * S;
-        ctx.save(); ctx.globalAlpha *= 0.85 + 0.15 * Math.sin(time * 3); ctx.fillStyle = 'rgba(255,179,71,.14)'; ctx.fillRect(ox, oy, ow, oh); ctx.restore();
-        box(ox, oy, ow, oh, { color: AMBER, lw: 2 });
-        if (beside) {
-          text('⤢', ox + ow / 2, oy + oh * 0.36, { size: 34, align: 'center', color: AMBER, glow: 12 });
-          text('VIEW ORIGINAL', ox + ow / 2, oy + oh * 0.62, { size: 22, align: 'center', color: AMBER, glow: 12, fit: ow * 0.86 });
-          text('no CRT · full size', ox + ow / 2, oy + oh * 0.8, { size: 14, align: 'center', color: DIM, fit: ow * 0.86 });
-        } else text('⤢  VIEW ORIGINAL  (NO CRT)', ox + ow / 2, oy + oh / 2 + 8 * S, { size: 22, align: 'center', color: AMBER, glow: 12, fit: ow * 0.9 });
-        region(ox - 8 * S, oy - 8 * S, ow + 16 * S, oh + 16 * S, () => openOriginal(p, v), 'view-original');
-        origH = beside ? 0 : oh + 18 * S;
-      } else { // clean, full-size copy of the video outside the CRT
-        font(15); const ow = ctx.measureText('⤢ VIEW ORIGINAL').width + 28 * S, oh = Math.max(34 * S, 40 * CSSPX), lbw = (font(18), ctx.measureText('▶ PLAYBACK  00/00').width), side = (font(15), lbw + ow + 30 * S > mw + 8 * S),
-          // narrow frame: phones put it beside the frame (text is below); wide screens put it on the label row above the text column
-          ox = side ? (PORTRAIT ? mx + mw + 22 * S : mx + mw + W * 0.05) : mx + mw + 8 * S - ow,
-          oy = side && PORTRAIT ? my : my - 16 * S - oh, ho = hoverIn(ox, oy, ow, oh);
-        ctx.fillStyle = ho ? 'rgba(166,235,255,.18)' : 'rgba(0,8,12,.7)'; ctx.fillRect(ox, oy, ow, oh);
-        box(ox, oy, ow, oh, { color: ho ? '#fff' : AMBER });
-        text('⤢ VIEW ORIGINAL', ox + ow / 2, oy + oh * 0.66, { size: 15, align: 'center', color: ho ? '#fff' : AMBER });
-        region(ox, oy, ow, oh, () => openOriginal(p, v), 'view-original');
+      // scrubber: click anywhere on the line to jump there
+      const sy = my + mh + scrub * 0.55, dur = v.duration || 0, pr = dur ? v.currentTime / dur : 0;
+      font(16); const tmw = mw > 200 * u ? ctx.measureText('0:00 / 0:00').width + 16 * u : 0, sw = mw - tmw;
+      ctx.fillStyle = 'rgba(166,235,255,.28)'; ctx.fillRect(Math.round(mx), Math.round(sy), Math.round(sw), Math.max(2, Math.round(3 * S)));
+      ctx.fillStyle = c; ctx.fillRect(Math.round(mx), Math.round(sy), Math.round(sw * pr), Math.max(2, Math.round(3 * S)));
+      ctx.fillRect(Math.round(mx + sw * pr - 3 * u), Math.round(sy - 6 * u), Math.round(6 * u), Math.round(13 * u));
+      if (tmw) text(mmss(v.currentTime) + ' / ' + mmss(dur), mx + mw, sy + 6 * u, { size: 16, align: 'right', color: DIM });
+      region(mx, sy - 16 * u, sw, 32 * u, () => { if (dur) v.currentTime = clamp01((pointer.px - mx) / sw) * dur; }, 'scrub');
+
+      // words
+      const spec = [['CLIENT', p.client], ['ROLE', p.role], ['CRAFT', p.tools], ['YEAR', p.year]].filter((r) => r[1]);
+      const specs = (x, y, w, lh) => {
+        font(17); const kw = ctx.measureText('CLIENT  ').width;
+        spec.forEach(([k, val]) => {
+          ctx.fillStyle = 'rgba(166,235,255,.2)'; ctx.fillRect(Math.round(x), Math.round(y - lh * 0.72), Math.round(w), 1);
+          text(k, x, y, { size: 17, color: c }); y = wrap(val, x + kw, y, w - kw, lh * 0.82, { size: 17, color: '#d5f3ff' }) + lh * 0.24;
+        });
+        return y;
+      };
+      const orig2 = (x, y, w, h) => button(w < 150 * CSSPX ? '⤢ ORIGINAL' : '⤢  VIEW ORIGINAL', x, y, w, h, () => openOriginal(p, v), { color: AMBER, size: 22, id: 'view-original' });
+      let end;
+      if (!narrow) {
+        const tx = mx + mw + W * 0.045, tw = Math.min(R - tx, W * 0.46), lh = 34 * S; let y = T + 62 * S;
+        y = wrap(p.title, tx, y, tw, 70 * S, { size: tall ? 92 : 78, kind: 'bs', color: '#f2fbff' }) - 22 * S;
+        y = wrap(p.cat, tx, y, tw, 32 * S, { size: 21, color: c }) + 18 * S;
+        y = wrap(p.brief, tx, y, tw, lh, { size: 22, color: '#d5f3ff' }) + 20 * S;
+        y = specs(tx, y, tw, 38 * S);
+        orig2(tx, Math.min(y + 2 * S, B - 60 * S), Math.min(tw, 330 * S), 60 * S); end = 0;
+      } else if (tall) {
+        // vertical video: title and button use the space beside it
+        const tx = mx + mw + 16 * u, tw = R - tx; let y = my + 28 * u;
+        y = wrap(p.title, tx, y, tw, 34 * u, { size: PORTRAIT ? 70 : 64, kind: 'bs', color: '#f2fbff' }) - 6 * u;
+        y = wrap(p.cat, tx, y, tw, 20 * u, { size: 19, color: c }) + 8 * u;
+        const oh = 52 * u; orig2(tx, Math.max(y, my + mh - oh), tw, oh);
+        y = my + mh + scrub + 16 * u;
+        y = wrap(p.brief, L, y, R - L, 21 * u, { size: 20, color: '#d5f3ff' }) + 10 * u;
+        end = specs(L, y, R - L, 25 * u);
+      } else {
+        let y = my + mh + scrub + 28 * u;
+        text(p.title, L, y, { size: 74, kind: 'bs', color: '#f2fbff', fit: R - L }); y += 24 * u;
+        text(p.cat, L, y, { size: 20, color: c, fit: R - L }); y += 26 * u;
+        y = wrap(p.brief, L, y, R - L, 21 * u, { size: 20, color: '#d5f3ff' }) + 10 * u;
+        y = specs(L, y, R - L, 25 * u);
+        orig2(L, Math.min(y, B - 50 * u), R - L, 50 * u); end = y + 50 * u;
       }
-      const tx = PORTRAIT ? mx : narrow ? (p.portrait ? mx + mw + W * 0.05 : mx) : mx + mw + W * 0.05;
-      const tw = W * 0.94 - tx;
-      let y = PORTRAIT ? my + mhh + origH + (origH ? 66 : 80) * S : narrow ? (p.portrait ? my + 80 * S : my + mhh + 80 * S) : Math.max(H * 0.2, my + 70 * S);
-      const fs = narrow ? 19 : 21, lh = (narrow ? 30 : 34) * S;
-      y = wrap(p.title, tx, y, tw, 64 * S, { size: narrow ? 60 : 74, kind: 'bs', color: '#eaf9ff', glow: 24 }) - 20 * S;
-      y = wrap(p.cat, tx, y, tw, 30 * S, { size: 20, color: GREEN });
-      y = wrap((p.client ? 'CLIENT: ' + p.client.toUpperCase() + '  ·  ' : '') + p.year, tx, y, tw, 26 * S, { size: 15, color: DIM }) + 18 * S;
-      const col2 = narrow && !p.portrait && !PORTRAIT;   // landscape on narrow: brief left, role/tools right
-      const bw = col2 ? tw * 0.58 : tw;
-      let y2 = y;
-      text('C:\\> brief', tx, y, { size: 17, color: GREEN }); y += 30 * S;
-      y = wrap(p.brief, tx, y, bw, lh, { size: fs, color: CYAN }) + 12 * S;
-      const rx = col2 ? tx + tw * 0.64 : tx, rw = col2 ? tw * 0.36 : tw;
-      if (!col2) y2 = y;
-      text('C:\\> role', rx, y2, { size: 17, color: GREEN }); y2 += 30 * S;
-      y2 = wrap(p.role, rx, y2, rw, lh, { size: fs, color: CYAN }) + 12 * S;
-      text('C:\\> tools', rx, y2, { size: 17, color: GREEN }); y2 += 30 * S;
-      y2 = wrap(p.tools, rx, y2, rw, lh, { size: fs, color: CYAN });
-      // next project block
-      const by = H * 0.84, bottom = Math.max(y, y2) - lh * 0.4;
-      if (bottom > by - 56 * S && this.fit > 0.55) this.fit -= 0.05;
-      ctx.save(); ctx.fillStyle = 'rgba(166,235,255,.25)'; ctx.fillRect(W * 0.06, by - 40 * S, W * 0.88, 1.5 * S); ctx.restore();
-      text('NEXT PROJECT', W * 0.06, by, { size: 16, color: DIM });
-      text(n.title, W * 0.06, by + 52 * S, { size: 56, kind: 'bs', color: '#eaf9ff', fit: PORTRAIT ? W * 0.56 : W * 0.6 });   // leaves room for 'Continue →'
-      link('Continue →', W * 0.94, by + 44 * S, () => { sections.work.setIdx((this.i + 1) % PROJECTS.length); this.i = (this.i + 1) % PROJECTS.length; flashV = 0.35; }, { size: 26, align: 'right', color: GREEN });
-      // close
-      const cs = 46 * S, cx = W * 0.94 - cs, cy = H * 0.06;
-      const hov = hoverIn(cx, cy, cs, cs);
-      box(cx, cy, cs, cs, { color: hov ? '#fff' : CYAN });
-      text('×', cx + cs / 2, cy + cs * 0.72, { size: 34, align: 'center', color: hov ? '#fff' : CYAN });
-      region(cx, cy, cs, cs, () => go('work', { dur: 0.8 }));
+      if (end > B + 2 && this.fit > 0.5) this.fit -= 0.04;   // small screens: the player gives way to the words
       ctx.restore();
     },
     onWheel() { return true; },
-    onKey(e) { if (e.key === 'Escape') { go('work', { dur: 0.8 }); return true; } return false; },
+    onSwipe(d) { this.set(this.i + d); },
+    onKey(e) {
+      if (e.key === 'Escape' || e.key === 'Backspace') { go('work', { dur: 0.8 }); return true; }
+      if (e.key === 'ArrowRight') { this.set(this.i + 1); return true; }
+      if (e.key === 'ArrowLeft') { this.set(this.i - 1); return true; }
+      if (e.key === ' ') return true;
+      return false;
+    },
   };
 })();
 
-// ---------------- shared: a small boxed HUD-style button (thumb-sized on phones)
-function hudButton(label, x, y, onClick, { size = 14, color = DIM, align = 'right', active = false, id = label } = {}) {
-  font(size); const w = ctx.measureText(label).width + 22 * S, h = Math.max(30 * S, MOBILE ? 40 * CSSPX : 0);
-  const x0 = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x, y0 = y - h / 2, hov = hoverIn(x0, y0, w, h);
-  ctx.fillStyle = active ? 'rgba(255,179,71,.16)' : hov ? 'rgba(166,235,255,.14)' : 'rgba(0,6,10,.6)'; ctx.fillRect(x0, y0, w, h);
-  box(x0, y0, w, h, { color: hov ? '#fff' : color, lw: 1.5 });
-  text(label, x0 + w / 2, y + 5 * S, { size, align: 'center', color: hov ? '#fff' : color });
-  const pad = MOBILE ? 6 * CSSPX : 0; region(x0 - pad, y0 - pad, w + 2 * pad, h + 2 * pad, onClick, id);
-  return w;
+// ---------------- the one button used across the site: a plate with two clipped corners
+function plate(x, y, w, h, k) {
+  ctx.beginPath(); ctx.moveTo(x + k, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + h - k); ctx.lineTo(x + w - k, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + k); ctx.closePath();
 }
+// on a touch screen nothing "hovers" after the finger has left
+function hot(x, y, w, h) { return hoverIn(x, y, w, h) && (!pointer.touch || pointer.down); }
+function button(label, x, y, w, h, onClick, { color = CYAN, solid = false, size = 20, id = label, sub = '' } = {}) {
+  const hv = hot(x, y, w, h), full = solid !== hv, ink = full ? '#02080c' : hv ? '#fff' : color;
+  ctx.save(); plate(x, y, w, h, Math.min(h * 0.24, 16 * S));
+  ctx.fillStyle = full ? (hv && !solid ? '#eaf9ff' : color) : 'rgba(2,8,13,.82)'; ctx.fill();
+  ctx.strokeStyle = hv ? '#fff' : color; ctx.lineWidth = Math.max(1, 2 * S); ctx.stroke(); ctx.restore();
+  font(size); const m = ctx.measureText('H'), cap = (m.actualBoundingBoxAscent || size * S * 0.7) / 2;
+  text(label, x + w / 2, y + h * (sub ? 0.36 : 0.5) + cap, { size, align: 'center', color: ink, fit: w - 18 * S });
+  if (sub) text(sub, x + w / 2, y + h * 0.72 + cap * 0.7, { size: size * 0.72, align: 'center', color: ink, fit: w - 18 * S });
+  const pad = MOBILE ? 4 * CSSPX : 0; region(x - pad, y - pad, w + 2 * pad, h + 2 * pad, onClick, id);
+}
+// dark fade behind text; y0 is the solid end, y1 the clear end
+function shade(y0, y1, a = 0.8) { const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, `rgba(1,4,9,${a})`); g.addColorStop(1, 'rgba(1,4,9,0)'); ctx.fillStyle = g; ctx.fillRect(0, Math.min(y0, y1), W, Math.abs(y1 - y0)); }
+// top edge of the bottom bar: every section stacks its content upwards from here
+function barTop() { return PORTRAIT ? H - 78 * CSSPX : H - 100 * S; }
 
 // ---------------- ABOUT: whoami portrait on a monitor you can turn
+const SERVICES = [['PRODUCT FILMS', 'ZOLL, Philips', 1], ['EXPLAINERS', 'SCBA, Did You Know?', 6], ['3D + DATA', 'Pan-India, Wrapped', 0], ['DOCUMENTARY', 'Titles, maps, type', 3]];
 sections.about = (() => {
   const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.3; scene.background = new THREE.Color(0x010304);
   const camera = persp(38); camera.position.set(0, 0.2, 5.4);
   // the portrait is a hologram: a point cloud of Prashant projected out of an emitter
   const holo = O.makeHologram({ height: 2.05, color: 0x5ff6ff, step: 1 }); scene.add(holo.group);
+  const proj = M.makeProjector(0x5ff6ff); holo.group.add(proj.group);
   const grid = O.makeGridFloor({ color: 0x5dff9a, y: -1.25, size: 0.5, fade: 7, opacity: 0.4 }); scene.add(grid);
   const dust = O.makeDust(160, 7, 0x8dffb4); scene.add(dust.points);
   const key = new THREE.DirectionalLight(0xe6fff0, 1.4); key.position.set(-3, 3, 4); scene.add(key);
@@ -830,8 +881,8 @@ sections.about = (() => {
   const PH = { scale: 1, base: 0.3, textY: 0.53 };
   const solvePH = () => {
     const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 8, toY = (f) => 0.2 + (0.5 - f) * 2 * halfH;
-    PH.textY = H / W > 2 ? 0.55 : 0.53;                              // tall phones get more room up top
-    const top = 0.1, bottom = PH.textY - 0.075;                       // leave a line for the hint
+    PH.textY = H / W > 2 ? 0.56 : 0.5;                              // tall phones get more room up top
+    const top = 72 * CSSPX / H, bottom = PH.textY - 0.075;                       // leave a line for the hint
     PH.scale = Math.min((toY(top) - toY(bottom)) / 2.05, (halfH * 2 * W / H) * 0.78 / 1.8);  // never wider than ~78% of the screen
     PH.base = toY(bottom) + 0.08;
   };
@@ -842,16 +893,16 @@ sections.about = (() => {
     update(dt, { tin, tout }) { grid.material.uniforms.time.value = time * 0.5; dust.update(dt, time);
       if (PORTRAIT) solvePH();
       if (!built && meImg.complete && meImg.naturalWidth) { holo.build(meImg); built = true; }
-      holo.update(dt, time);
+      holo.update(dt, time); proj.update(dt, time); proj.U.alpha.value = 1 - ease(tout); proj.U.px.value = 3 * renderer.domElement.height / 1080;
       holo.uniforms.build.value = clamp01((time - t0) / 2.4);
-      holo.uniforms.px.value = 1.6 * (renderer.domElement.height / 1080) * (MOBILE ? 1.7 : 1);
+      holo.uniforms.px.value = 2.0 * (renderer.domElement.height / 1080) * (MOBILE ? 1.36 : 1);
       holo.setAlpha(1 - ease(tout));
       if (Math.random() < dt * 0.25) holo.uniforms.glitch.value = Math.max(holo.uniforms.glitch.value, 0.5);
       if (!drag) { spinV *= Math.exp(-dt * 2); spin += spinV * dt; spin = lerp(spin, Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18, 1 - Math.exp(-dt * 1.2)); }
       spin = Math.max(-0.45, Math.min(0.45, spin));
       const g = holo.group; g.rotation.y = spin; g.rotation.x = Math.sin(time * 0.3) * 0.06 - pointer.ndc.y * 0.08;
       if (PORTRAIT) { const k = PH.scale; g.position.set(0, PH.base + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(k); }
-      else { g.position.set(W / H < 1.35 ? 1.0 : 1.35, -1.05 + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(1); }
+      else { g.position.set(W / H < 1.35 ? 1.0 : 1.35, -1.18 + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(1.16); }
       camera.position.y = 0.2 + (1 - ease(tin)) * -1.2; camera.position.z = PORTRAIT ? 8 : 5.4;
       camera.lookAt(PORTRAIT ? 0 : 0.3, 0, 0);
       // pointer pushes the points: intersect the pointer ray with the hologram's facing plane
@@ -862,17 +913,33 @@ sections.about = (() => {
       if (on) holo.uniforms.ptr.value.copy(g.worldToLocal(hit.clone()));
       holo.uniforms.ptrAmt.value = lerp(holo.uniforms.ptrAmt.value, on && (!MOBILE || pointer.down) ? 1 : 0, 1 - Math.exp(-dt * 6));
       // screen anchor beside the head for the ID tags
-      tmpV.set(0.45, 1.75, 0); g.localToWorld(tmpV); tmpV.project(camera);
+      tmpV.set(0.42, 1.7, 0); g.localToWorld(tmpV); tmpV.project(camera);
       anchor = [(tmpV.x + 1) / 2 * W, (1 - tmpV.y) / 2 * H];
       const lp = holo.uniforms.ptr.value; wantPointer = wantPointer || (on && Math.abs(lp.x) < 0.8 && lp.y > 0 && lp.y < 2.1) || !!drag;
     },
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
-      const x = W * 0.08; let y = PORTRAIT ? PH.textY * H : H * 0.24;
-      text('C:\\> whoami', x, y, { size: 22, color: GREEN }); y += (PORTRAIT ? 110 : 138) * S;
-      text('PRASHANT', x, y, { size: 132, kind: 'bs', color: GREEN, glow: 26, fit: W * 0.84 }); y += 118 * S;
-      text('SAWALE', x, y, { size: 132, kind: 'bs', color: GREEN, glow: 26, fit: W * 0.84 }); y += 66 * S;
-      y = wrap("I'm a SaaS motion designer who builds with code and 3D. Product films, explainers, data-driven 3D worlds and documentary-style edits, mostly for brands in health and safety. Every frame on this site is something I made.", x, y, PORTRAIT ? W * 0.84 : W * 0.4, 34 * S, { size: 21, color: '#b9ffd0', glow: 8 });
+      const x = W * (PORTRAIT ? 0.06 : 0.05), cw = PORTRAIT ? W * 0.88 : W * 0.46, u = PORTRAIT ? CSSPX : S;
+      let y = PORTRAIT ? PH.textY * H : H * 0.185;
+      if (PORTRAIT) { text('PRASHANT SAWALE', x, y, { size: 120, kind: 'bs', color: GREEN, fit: cw }); y += 24 * u; }
+      else {
+        text('C:\\> whoami', x, y, { size: 22, color: DIM }); y += 112 * S;
+        text('PRASHANT', x, y, { size: 136, kind: 'bs', color: GREEN }); y += 104 * S;
+        text('SAWALE', x, y, { size: 136, kind: 'bs', color: GREEN }); y += 54 * S;
+      }
+      y = wrap(H / CSSPX < 720 && PORTRAIT ? "SaaS motion designer. I build with code and 3D, mostly for health and safety brands." : "I'm a SaaS motion designer who builds with code and 3D, mostly for brands in health and safety. Every frame here is my own work.", x, y, cw, PORTRAIT ? 20 * u : 34 * S, { size: 22, color: '#d8ffe4' });
+      // what I do; every line opens a real piece of it
+      const y1 = y + (PORTRAIT ? -8 * u : 0), rh = PORTRAIT ? Math.min(46 * u, (barTop() - 6 * u - y1) / SERVICES.length) : 60 * S;
+      SERVICES.forEach(([name, eg, pi], i) => {
+        const ry = y1 + i * rh, hv = hot(x, ry, cw, rh), kk = ease(clamp01((time - t0 - 0.3 - i * 0.12) / 0.5));
+        ctx.save(); ctx.globalAlpha *= kk;
+        if (hv) { ctx.fillStyle = 'rgba(109,255,156,.16)'; ctx.fillRect(x, ry, cw, rh); }
+        ctx.fillStyle = 'rgba(109,255,156,.35)'; ctx.fillRect(Math.round(x), Math.round(ry), Math.round(cw), 1);
+        const ty = ry + rh * 0.64, sl = (hv ? 14 : 0) * S;
+        const nw = text(name, x + sl, ty, { size: PORTRAIT ? 22 : 28, color: hv ? '#fff' : GREEN, fit: cw * 0.56 });
+        text(eg + '  ▸', x + cw - 4 * S, ty, { size: 19, align: 'right', color: hv ? '#fff' : DIM, fit: cw - nw - 30 * S });
+        ctx.restore(); region(x, ry, cw, rh, () => openProject(pi), 'service:' + i);
+      });
       // ID tags hanging off the hologram, typed in as it finishes building
       const k = clamp01((holo.uniforms.build.value - 0.75) / 0.25);
       if (anchor && k > 0 && !PORTRAIT) {
@@ -885,7 +952,7 @@ sections.about = (() => {
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
       const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
-      text(hint, PORTRAIT ? W / 2 : W * 0.94, PORTRAIT ? (PH.textY - 0.035) * H : H * 0.18, { size: 16, color: 'rgba(95,246,255,.75)', align: PORTRAIT ? 'center' : 'right', fit: W * 0.9 });
+      text(hint, PORTRAIT ? W / 2 : W * 0.74, PORTRAIT ? (PH.textY - 0.052) * H : barTop() - 6 * S, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
       ctx.restore();
     },
     onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
@@ -895,172 +962,77 @@ sections.about = (() => {
   };
 })();
 
-// ---------------- INTERLUDE: phosphor wireframe stars that dodge the cursor
-sections.interlude = (() => {
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x010206);
-  const camera = persp(60); camera.position.set(0, 0, 6);
-  const ws = O.makeWireStars(); scene.add(ws.group);
-  const m3 = new THREE.Vector3();
-  return {
-    scene, camera,
-    update(dt, { tin, tout }) {
-      m3.set(pointer.ndc.x * 6, pointer.ndc.y * 3.5, 0);
-      const speed = 1 + (1 - tin) * 6 + tout * 8;
-      ws.items.forEach((m) => {
-        const u = m.userData; m.position.z += u.v * dt * speed;
-        if (m.position.z > 6) { m.position.z = -40; m.position.x = (Math.random() - 0.5) * 18; m.position.y = (Math.random() - 0.5) * 10; }
-        m.rotation.x += u.rs.x * dt; m.rotation.y += u.rs.y * dt;
-        const dx = m.position.x - m3.x, dy = m.position.y - m3.y, d = Math.hypot(dx, dy);
-        if (m.position.z > -6 && d < 2.2) { m.position.x += dx / d * dt * 6; m.position.y += dy / d * dt * 6; }
-      });
-    },
-    drawUI(a) {
-      ctx.save(); ctx.globalAlpha = a;
-      text('STILL NOT', W / 2, H * 0.42, { size: 150, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 30, fit: W * 0.9 });
-      text('CONVINCED?', W / 2, H * 0.42 + 140 * S, { size: 150, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 30, fit: W * 0.9 });
-      text("I've got one last trick up my sleeve ↓", W / 2, H * 0.42 + 210 * S, { size: 22, align: 'center', color: CYAN, fit: W * 0.84 });
-      ctx.restore();
-    },
-  };
-})();
-
-// ---------------- TRICK: a floppy disk you can grab, spin and click
-sections.trick = (() => {
-  const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.6; scene.background = new THREE.Color(0x020308);
+// ---------------- CONTACT: one message, one big button, and a floppy addressed to the inbox
+sections.contact = (() => {
+  const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.7; scene.background = new THREE.Color(0x01040a);
   const camera = persp(36); camera.position.set(0, 0, 4.6);
+  const sky = O.makeSky(0x010308, 0x07301f); scene.add(sky);
+  const stars = O.makeStars(MOBILE ? 300 : 600, 30); scene.add(stars);
+  const globe = O.makeWireGlobe(2.1); globe.rotation.z = 0.35; scene.add(globe);
+  globe.children[0].material.opacity = MOBILE ? 0.22 : 0.4; globe.children[0].material.color.multiplyScalar(0.5);
+  const grid = O.makeGridFloor({ color: 0x5dff9a, y: -1.5, size: 0.45, fade: 7, opacity: 0.4 }); scene.add(grid);
   const fl = O.makeFloppy(); scene.add(fl.group);
-  const grid = O.makeGridFloor({ y: -1.5, size: 0.45, fade: 6, opacity: 0.35 }); scene.add(grid);
-  const shadow = O.makeBlobShadow(2.4, 1.2, 0.8); shadow.position.y = -1.48; scene.add(shadow);
-  const key = new THREE.SpotLight(0xffffff, 40, 12, 0.6, 0.6); key.position.set(-2, 3, 4); scene.add(key);
+  const key = new THREE.SpotLight(0xffffff, 55, 14, 0.7, 0.6); key.position.set(-1, 3, 5); scene.add(key); scene.add(key.target);
   const rim = new THREE.DirectionalLight(0x4fb8ff, 3); rim.position.set(2, 1, -3); scene.add(rim);
-  const rim2 = new THREE.DirectionalLight(0x52ff8a, 2); rim2.position.set(-3, -1, -2); scene.add(rim2);
-  const av = new THREE.Vector2(0.6, 0), q = new THREE.Quaternion(), ax = new THREE.Vector3();
-  let drag = null, hover = false, sentT = -9;
-  const sendMail = () => { sentT = time; av.set(0, 14); location.href = MAILTO; };
+  const rim2 = new THREE.DirectionalLight(0x52ff8a, 2.4); rim2.position.set(-3, -1, -2); scene.add(rim2);
+  const av = new THREE.Vector2(), q = new THREE.Quaternion(), rest = new THREE.Quaternion(), eu = new THREE.Euler(), ax = new THREE.Vector3();
+  const EMAIL = 'prashantsawale81@gmail.com';
+  let t0 = 0, copiedT = -9, sentT = -9, drag = null, idle = 9, hover = false, open = 0;
+  const send = () => { sentT = time; av.set(0, 14); idle = 0; location.href = MAILTO; };
   return {
     scene, camera,
-    update(dt, { tin, tout }) { grid.material.uniforms.time.value = time * 0.3;
-      if (!drag) { av.multiplyScalar(Math.exp(-dt * 0.9)); if (av.length() < 0.35) av.x = lerp(av.x, 0.35, dt); }
+    enter() { t0 = time; },
+    busyDrag() { return !!drag; },
+    update(dt, { tin, tout }) {
+      stars.rotation.y += dt * 0.01; globe.rotation.y += dt * 0.18; grid.material.uniforms.time.value = time * 0.4;
+      const e = ease(tin), x = PORTRAIT ? 0 : Math.min(1.35, 0.82 * W / H), y = PORTRAIT ? (H / W < 1.95 ? 0.72 : 0.62) : 0.08, k = PORTRAIT ? 0.8 * Math.min(1, H / W / 2.1) : 1.18;
+      globe.position.set(PORTRAIT ? 0 : 1.6, PORTRAIT ? 0.8 : 0.1, -3);
+      fl.group.position.set(x, y + Math.sin(time * 1.2) * 0.04 - (1 - e) * 1.6, -ease(tout) * 4); fl.group.scale.setScalar(k * lerp(0.5, 1, e)); key.target.position.set(x, y, 0);
+      // it can be spun by hand; left alone it turns back so the address on the label stays readable
+      idle = drag ? 0 : idle + dt;
       const sp = av.length();
-      if (sp > 1e-4) { ax.set(av.y, av.x, 0).normalize(); q.setFromAxisAngle(ax, sp * dt); fl.group.quaternion.premultiply(q); }
-      const e = ease(tin);
-      fl.group.position.set(0, (PORTRAIT ? 0.12 : 0.22) + Math.sin(time * 1.2) * 0.05 + (1 - e) * -2, -ease(tout) * 4);
-      fl.group.scale.setScalar(lerp(0.4, 1, e) * (PORTRAIT ? 1.0 : 1.02));
+      if (!drag) av.multiplyScalar(Math.exp(-dt * 1.6));
+      if (sp > 0.02) { ax.set(av.y, av.x, 0).normalize(); q.setFromAxisAngle(ax, sp * dt); fl.group.quaternion.premultiply(q); }
+      // opens into its layers on hover, and by itself every few seconds
+      const cyc = (time - t0) % 9, want = time - sentT < 2 ? 0 : hover || (cyc > 2.4 && cyc < 6.4) ? 1 : 0;
+      open = clamp01(open + Math.sign(want - open) * Math.min(Math.abs(want - open), dt / 1.1)); fl.update(dt, open);
+      if (idle > 0.8) { const o = ease(open); rest.setFromEuler(eu.set(0.1 + Math.sin(time * 0.7) * 0.08 + o * 0.16, -0.3 + Math.sin(time * 0.5) * 0.2 - o * 0.62, 0.06)); fl.group.quaternion.slerp(rest, 1 - Math.exp(-dt * 2.2 * Math.min(1, idle - 0.8))); }
       hover = !!pick(camera, [fl.group]); wantPointer = wantPointer || hover || !!drag;
     },
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
-      text('ONE LAST TRICK.', W / 2, H * 0.15, { size: 96, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 28, fit: W * 0.9 });
-      if (PORTRAIT) { text('This floppy is my inbox.', W / 2, H * 0.15 + 48 * S, { size: 22, align: 'center' }); text('Tap it to email me.', W / 2, H * 0.15 + 82 * S, { size: 22, align: 'center', color: GREEN }); }
-      else text('This floppy is my inbox. ' + (MOBILE ? 'Tap' : 'Click') + ' it to email me.', W / 2, H * 0.15 + 48 * S, { size: 22, align: 'center', fit: W * 0.84 });
-      // a plain button too, so nobody has to guess that the disk is clickable
-      const bw = Math.min(W * 0.84, 440 * S), bh = 58 * S, bx = W / 2 - bw / 2, by = H * (PORTRAIT ? 0.72 : 0.71);
-      const hb = hoverIn(bx, by, bw, bh) || hover;
-      ctx.fillStyle = hb ? 'rgba(109,255,156,.16)' : 'rgba(0,8,12,.75)'; ctx.fillRect(bx, by, bw, bh);
-      box(bx, by, bw, bh, { color: hb ? GREEN : CYAN });
-      text('✉  EMAIL ME', W / 2, by + bh * 0.62, { size: 24, kind: 'bs', align: 'center', color: hb ? GREEN : '#eaf9ff' });
-      region(bx, by, bw, bh, sendMail, 'email-floppy');
-      text(PORTRAIT ? 'prashantsawale81@gmail.com' : 'prashantsawale81@gmail.com  ·  opens your mail app', W / 2, by + bh + 32 * S, { size: 15, align: 'center', color: DIM, fit: W * 0.9 });
-      if (time - sentT < 2.5) text('> opening your mail app…', W / 2, by - 28 * S, { size: 17, align: 'center', color: GREEN });
-      text(MOBILE ? 'drag to spin it' : 'drag to spin it  ·  click it to send', W / 2, H * (PORTRAIT ? 0.66 : 0.675), { size: 15, align: 'center', color: hover ? GREEN : DIM, fit: W * 0.84 });
+      const el = time - t0, k = (d, len = 0.5) => ease(clamp01((el - d) / len)), L = W * (PORTRAIT ? 0.06 : 0.07);
+      const cx = PORTRAIT ? W / 2 : L, al = PORTRAIT ? 'center' : 'left', cw = PORTRAIT ? W - 2 * L : Math.min(W * 0.46, 860 * S);
+      const u = PORTRAIT ? CSSPX : S, big = PORTRAIT ? 62 * CSSPX : 96 * S, small = PORTRAIT ? 48 * CSSPX : 60 * S, g = PORTRAIT ? 10 * CSSPX : 16 * S;
+      // the buttons: phones stack up from the bar, laptops sit under the headline
+      const yb = PORTRAIT ? barTop() - 26 * CSSPX - small - g - big : H * 0.56, bx = L;
+      const n = Math.floor(clamp01((el - 0.6) / 1) * EMAIL.length);
+      ctx.save(); ctx.globalAlpha *= k(0.35);
+      button('✉  EMAIL ME', bx, yb, cw, big, send, { color: GREEN, solid: true, size: PORTRAIT ? 34 : 36, id: 'contact-mail', sub: time - sentT < 2.5 ? 'opening your mail app…' : EMAIL.slice(0, n) || ' ' });
+      const hw = (cw - g) / 2, y2 = yb + big + g;
+      button(copiedT > time - 2 ? '✓  COPIED' : '⧉  COPY EMAIL', bx, y2, hw, small, () => { navigator.clipboard?.writeText(EMAIL).catch(() => {}); copiedT = time; }, { size: 20, id: 'contact-copy' });
+      button('◎  INSTAGRAM', bx + hw + g, y2, hw, small, () => window.open('https://instagram.com/prashfeels', '_blank'), { size: 20, id: 'contact-ig' });
+      ctx.restore();
+      // headline
+      const hs = PORTRAIT ? 124 : 150, lh = PORTRAIT ? 62 * CSSPX : 136 * S, hy = PORTRAIT ? yb - 58 * CSSPX : H * 0.3;
+      const h1 = PORTRAIT ? hy - lh * 0.86 : hy, h2 = PORTRAIT ? hy : hy + lh;
+      text('GOT A PROJECT?', cx, h1 + (1 - k(0.05)) * 20 * S, { size: hs, kind: 'bs', align: al, color: '#f2fbff', alpha: k(0.05), fit: cw });
+      text("LET'S TALK.", cx, h2 + (1 - k(0.15)) * 20 * S, { size: hs, kind: 'bs', align: al, color: GREEN, alpha: k(0.15), fit: cw });
+      text(PORTRAIT ? 'Product films, explainers, 3D and data stories.' : 'Product films, explainers, 3D worlds and data stories.', cx, h2 + (PORTRAIT ? 28 * CSSPX : 54 * S), { size: 21, align: al, color: '#d5f3ff', alpha: k(0.25), fit: cw });
+      if (!PORTRAIT) text(hover ? 'click to write to me' : 'this disk is addressed to my inbox  ·  spin it', W * 0.74, H * 0.8, { size: 18, align: 'center', color: hover ? GREEN : DIM });
+      text('© 2026 Prashant Sawale', cx, PORTRAIT ? barTop() - 8 * CSSPX : y2 + small + 54 * S, { size: 16, align: al, color: DIM });
       ctx.restore();
     },
-    onDown() { drag = { x: pointer.px, y: pointer.py, t: performance.now() }; av.set(0, 0); },
+    onDown() { if (!pick(camera, [fl.group])) return; drag = { x: pointer.px, y: pointer.py, t: performance.now() }; av.set(0, 0); },
     onMove() {
       if (!drag) return;
       const dx = (pointer.px - drag.x) / W, dy = (pointer.py - drag.y) / H, dtm = Math.max(8, performance.now() - drag.t) / 1000;
-      av.set(dx * 9 / dtm * 0.6, dy * 9 / dtm * 0.6).clampLength(0, 25);
+      av.set(dx * 5 / dtm, dy * 5 / dtm).clampLength(0, 22);
       if (av.length() > 1e-4) { ax.set(av.y, av.x, 0).normalize(); q.setFromAxisAngle(ax, Math.hypot(dx, dy) * 6); fl.group.quaternion.premultiply(q); }
       drag.x = pointer.px; drag.y = pointer.py; drag.t = performance.now();
     },
     onUp() { drag = null; },
-    onClick() { if (pick(camera, [fl.group])) sendMail(); },
-  };
-})();
-
-// ---------------- CONTACT: terminal prompt + footer
-sections.contact = (() => {
-  // "incoming transmission": a radar globe behind, one big email button in the middle
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x010206);
-  const camera = persp(50); camera.position.set(0, 0, 5);
-  const stars = O.makeStars(700, 30); scene.add(stars);
-  const globe = O.makeWireGlobe(2.1); globe.position.set(0, 0, -2.5); globe.rotation.z = 0.35; scene.add(globe);
-  globe.children[0].material.opacity = 0.35; globe.children[0].material.color.multiplyScalar(0.45);
-  const grid = O.makeGridFloor({ color: 0x5dff9a, y: -2, size: 0.6, fade: 9, opacity: 0.3 }); scene.add(grid);
-  let t0 = 0, copiedT = -9, cueYv = null;
-  const EMAIL = 'prashantsawale81@gmail.com';
-  return {
-    scene, camera,
-    enter() { t0 = time; },
-    cueY() { return cueYv; },
-    update(dt) { stars.rotation.y += dt * 0.01; globe.rotation.y += dt * 0.18; grid.material.uniforms.time.value = time; globe.position.y = PORTRAIT ? 0.6 : 0; },
-    drawUI(a) {
-      ctx.save(); ctx.globalAlpha = a;
-      const el = time - t0, cx = W / 2, k = (d, len = 0.5) => ease(clamp01((el - d) / len));
-      let y = H * (PORTRAIT ? 0.19 : 0.2);
-      // header: blinking transmission tag + signal bars
-      const on = Math.floor(time * 2) % 2;
-      font(17); const hw = ctx.measureText('INCOMING TRANSMISSION').width / 2;
-      ctx.fillStyle = on ? '#ff4d4d' : 'rgba(255,77,77,.3)'; ctx.beginPath(); ctx.arc(cx - hw - 22 * S, y - 6 * S, 6 * S, 0, 7); ctx.fill();
-      text('INCOMING TRANSMISSION', cx, y, { size: 17, align: 'center', color: AMBER });
-      for (let i = 0; i < 4; i++) { const hh = (6 + i * 5) * S, lit = i < 1 + Math.floor((Math.sin(time * 3) * 0.5 + 0.5) * 4); ctx.fillStyle = lit ? AMBER : 'rgba(255,179,71,.25)'; ctx.fillRect(cx + hw + 16 * S + i * 9 * S, y - hh, 5 * S, hh); }
-      y += (PORTRAIT ? 120 : 130) * S;
-      ctx.save(); ctx.globalAlpha *= k(0.1);
-      text('GOT A PROJECT?', cx, y, { size: 120, kind: 'bs', align: 'center', color: '#eaf9ff', glow: 26, fit: W * 0.9 }); y += (PORTRAIT ? 100 : 112) * S;
-      text("LET'S TALK.", cx, y, { size: 120, kind: 'bs', align: 'center', color: GREEN, glow: 34, fit: W * 0.9 });
-      ctx.restore();
-      y += (PORTRAIT ? 60 : 70) * S;
-      // oscilloscope line between headline and button
-      ctx.save(); ctx.strokeStyle = 'rgba(109,255,156,.55)'; ctx.lineWidth = Math.max(1, 1.5 * S); ctx.beginPath();
-      const ow = Math.min(W * 0.8, 820 * S);
-      for (let i = 0; i <= 120; i++) { const u = i / 120, px = cx - ow / 2 + u * ow, env = Math.sin(u * Math.PI);
-        const py = y + env * (Math.sin(u * 40 - time * 7) * 7 + Math.sin(u * 13 + time * 2.3) * 5) * S * (1 + 0.6 * Math.sin(time * 1.3));
-        i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
-      ctx.stroke(); ctx.restore();
-      y += (PORTRAIT ? 46 : 52) * S;
-      // THE button
-      const bw = Math.min(W * (PORTRAIT ? 0.88 : 0.6), 760 * S), bh = (PORTRAIT ? 118 : 112) * S, bx = cx - bw / 2, by = y, kk = k(0.45);
-      const hv = hoverIn(bx, by, bw, bh), pulse = 0.5 + 0.5 * Math.sin(time * 3);
-      ctx.save(); ctx.globalAlpha *= kk;
-      ctx.shadowColor = GREEN; ctx.shadowBlur = (hv ? 40 : 14 + pulse * 16) * S;
-      ctx.fillStyle = hv ? 'rgba(109,255,156,.92)' : 'rgba(4,22,14,.88)'; ctx.fillRect(bx, by, bw, bh); ctx.shadowBlur = 0;
-      ctx.strokeStyle = GREEN; ctx.lineWidth = Math.max(2, 2.5 * S); ctx.setLineDash([14 * S, 8 * S]); ctx.lineDashOffset = -time * 40 * S;
-      ctx.strokeRect(bx - 6 * S, by - 6 * S, bw + 12 * S, bh + 12 * S); ctx.setLineDash([]);
-      const ink = hv ? '#02140a' : '#eaf9ff';
-      text('✉  SEND ME AN EMAIL  →', cx, by + bh * 0.47, { size: 34, kind: 'bs', align: 'center', color: ink, fit: bw - 40 * S });
-      const n = Math.floor(clamp01((el - 0.7) / 1.2) * EMAIL.length);
-      text(EMAIL.slice(0, n) + (n < EMAIL.length && on ? '█' : ''), cx, by + bh * 0.8, { size: 18, align: 'center', color: hv ? '#02140a' : GREEN, fit: bw - 40 * S });
-      ctx.restore();
-      region(bx - 6 * S, by - 6 * S, bw + 12 * S, bh + 12 * S, () => { location.href = MAILTO; }, 'contact-mail');
-      y = by + bh + (PORTRAIT ? 44 : 50) * S;
-      // two quiet secondary options
-      const opts = [
-        { t: '◎  INSTAGRAM  @prashfeels', act: () => window.open('https://instagram.com/prashfeels', '_blank'), id: 'contact-ig' },
-        { t: copiedT > time - 2 ? '✓  EMAIL COPIED' : '⧉  COPY EMAIL', act: () => { navigator.clipboard?.writeText(EMAIL).catch(() => {}); copiedT = time; }, id: 'contact-copy' },
-      ];
-      font(17); const ow2 = opts.map((o) => ctx.measureText(o.t).width + 44 * S), oh = Math.max(46 * S, 46 * CSSPX), g2 = 18 * S;
-      const total = PORTRAIT ? Math.max(...ow2) : ow2[0] + ow2[1] + g2;
-      opts.forEach((o, i) => {
-        const w = PORTRAIT ? Math.min(bw, Math.max(...ow2)) : ow2[i];
-        const ox = PORTRAIT ? cx - w / 2 : cx - total / 2 + (i ? ow2[0] + g2 : 0), oy = PORTRAIT ? y + i * (oh + 12 * S) : y;
-        const h2 = hoverIn(ox, oy, w, oh);
-        ctx.save(); ctx.globalAlpha *= k(0.7 + i * 0.12);
-        ctx.fillStyle = h2 ? 'rgba(166,235,255,.14)' : 'rgba(2,10,16,.7)'; ctx.fillRect(ox, oy, w, oh);
-        box(ox, oy, w, oh, { color: h2 ? '#fff' : (i ? AMBER : CYAN) });
-        text(o.t, ox + w / 2, oy + oh * 0.64, { size: 17, align: 'center', color: h2 ? '#fff' : (i ? AMBER : CYAN) });
-        ctx.restore();
-        region(ox, oy, w, oh, o.act, o.id);
-      });
-      cueYv = PORTRAIT ? y + 2 * (oh + 12 * S) + 34 * S : null;
-      // footer
-      const fy = H * (PORTRAIT ? 0.92 : 0.9);
-      text('© 2026 Prashant Sawale', PORTRAIT ? cx : W * 0.06, fy, { size: 15, color: DIM, align: PORTRAIT ? 'center' : 'left' });
-      font(15); const tw = ctx.measureText('▲ BACK TO TOP').width + 40 * S, th = Math.max(42 * S, 44 * CSSPX), tx = PORTRAIT ? cx - tw / 2 : W * 0.94 - tw, ty = PORTRAIT ? fy - th - 34 * S : fy - th * 0.68, th2 = hoverIn(tx, ty, tw, th);
-      box(tx, ty, tw, th, { color: th2 ? '#fff' : CYAN });
-      text('▲ BACK TO TOP', tx + tw / 2, ty + th * 0.64, { size: 15, align: 'center', color: th2 ? '#fff' : CYAN });
-      region(tx, ty, tw, th, () => go('hero'), 'back-to-top');
-      ctx.restore();
-    },
+    onClick() { if (pick(camera, [fl.group])) send(); },
   };
 })();
 
@@ -1069,7 +1041,9 @@ sections.contact = (() => {
 sections.void = (() => {
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x000000);
   const camera = persp(60); camera.position.set(0, 0, 5);
-  const stars = O.makeStars(900, 30); scene.add(stars);
+  scene.environment = envTex; scene.environmentIntensity = 0.35;
+  const stars = O.makeStars(MOBILE ? 400 : 900, 30); scene.add(stars);
+  const core = M.makeReactor(MOBILE); scene.add(core.group); let heat = 0;
   const CAPS = ['DO NOT PRESS', "SERIOUSLY. DON'T.", 'PRESS FOR CHAOS', 'EXPERIMENTAL. UNSTABLE.', 'TOTALLY SAFE BUTTON'];
   const SUBS = ['this button has not been tested', 'warranty void if pressed', 'the intern built this one', 'results may vary. wildly.', 'last pressed: never'];
   const ENDS = ['panic'];   // the user's pick: kernel panic only (warp, wormhole and singularity drawings kept below, unused)
@@ -1090,6 +1064,8 @@ sections.void = (() => {
     charging() { return hold > 0.05 || state !== 'idle'; },
     enter() { state = 'idle'; hold = 0; cap = (Math.random() * CAPS.length) | 0; seedPts(); },
     update(dt) {
+      heat = lerp(heat, state === 'count' ? 1 : state === 'idle' ? hold * 0.8 : 1, 1 - Math.exp(-dt * 6)); core.group.visible = state !== 'fx';
+      core.group.position.set(0, PORTRAIT ? 1.15 : 1.0, -1.4 + heat * 0.6); core.group.scale.setScalar(PORTRAIT ? Math.min(0.72, 1.5 * W / H) : 0.86); core.update(dt, time, heat);
       stars.rotation.z += dt * (state === 'fx' && end === 'warp' ? 0.6 : 0.02);
       camera.position.z = state === 'fx' && end === 'warp' ? Math.max(-20, 5 - Math.pow(time - st, 2) * 6) : 5;
       if (state === 'count' && time - st >= beeps && beeps < 3) { beeps++; SFX.beep(81, 0.18); }
@@ -1105,11 +1081,11 @@ sections.void = (() => {
     },
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
-      const cx = W / 2, cy = H * (PORTRAIT ? 0.46 : 0.5), t = time - st, R = PORTRAIT ? W * 0.29 : Math.min(W, H) * 0.19;
+      const cx = W / 2, cy = H * (PORTRAIT ? 0.66 : 0.745), t = time - st, R = PORTRAIT ? W * 0.29 : Math.min(W, H) * 0.19;
       if (state === 'idle' || state === 'count') {
         // hazard stripes behind the button
         if (state === 'count') { ctx.fillStyle = `rgba(255,30,30,${0.18 + 0.16 * Math.sin(time * 18)})`; ctx.fillRect(0, 0, W, H); }
-        text(state === 'count' ? 'SELF-DESTRUCT SEQUENCE ARMED' : (PORTRAIT ? '[ CLASSIFIED ]' : '[ CLASSIFIED ] · YOU WERE NOT SUPPOSED TO FIND THIS'), cx, H * 0.17, { size: 18, align: 'center', color: state === 'count' ? '#ff5a5a' : AMBER, fit: W * 0.9 });
+        if (state === 'count') text('SELF-DESTRUCT SEQUENCE ARMED', cx, H * 0.17, { size: 24, align: 'center', color: '#ff5a5a', fit: W * 0.9 });
         // the control: a chamfered console plate. Hold it to charge; let go early and it drains.
         const RED = '#ff4d4d', shake = (state === 'count' ? 5 : hold * 4 + Math.sin(wiggle * 40) * 6 * wiggle) * S;
         const pw = Math.min(W * (PORTRAIT ? 0.86 : 0.5), 620 * S), ph = (PORTRAIT ? 150 : 140) * S, c = 22 * S;
@@ -1206,92 +1182,68 @@ sections.void = (() => {
   };
 })();
 
-// ------------------------------------------------------------------ chrome: header + side pager
-// Thin instrument layer: crop marks, section tag, timecode, live readouts.
-const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'WHOAMI', interlude: 'INTERMISSION', trick: 'BONUS.EXE', contact: 'CONTACT', void: '??? CLASSIFIED' };
-let fpsS = 60;
-// sound on/off + DEGAUSS, bottom right on every page
-function audioButtons(m, by) {
-  const yb = PORTRAIT ? H - m - 22 * S : by - 50 * S, xr = W - m - (PORTRAIT ? 4 : 30) * S, fs = PORTRAIT ? 15 : 13;
-  const w1 = hudButton(isMuted() ? '♪ SOUND OFF' : '♪ SOUND ON', xr, yb, () => setMuted(!isMuted()), { size: fs, color: isMuted() ? DIM : GREEN, id: 'sound' });
-  hudButton('DEGAUSS', xr - w1 - 10 * S, yb, () => { degaussV = 1; SFX.degauss(); flashV = Math.max(flashV, 0.25); }, { size: fs, color: AMBER, id: 'degauss' });
-}
-function drawHUD() {
-  const m = W * 0.03, L = 22 * S, lw = Math.max(1, Math.round(2 * S));
-  ctx.fillStyle = 'rgba(166,235,255,.55)';
-  [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]].forEach(([x, y, sx, sy]) => {
-    ctx.fillRect(sx > 0 ? x : x - L, y - (sy > 0 ? 0 : lw), L, lw); ctx.fillRect(x - (sx > 0 ? 0 : lw), sy > 0 ? y : y - L, lw, L);
-  });
-  const i = order.indexOf(cur);
-  if (PORTRAIT) { const f = Math.floor(time * 25); if (Math.floor(time * 1.4) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillRect(Math.round(m + 4 * S), Math.round(H - m - 20 * S), 5, 5); } text('REC  ' + String(Math.floor(f / 25) % 60).padStart(2, '0') + ':' + String(f % 25).padStart(2, '0'), m + 34 * S, H - m - 12 * S, { size: 14, color: AMBER }); audioButtons(m, 0); return; }
-  text('[' + String(i + 1).padStart(2, '0') + '] ' + (hudNames[cur] || ''), W * 0.05, 52 * S + 50 * S, { size: 14, color: AMBER });
-  const f = Math.floor(time * 25), tc = [Math.floor(f / 90000) % 24, Math.floor(f / 1500) % 60, Math.floor(f / 25) % 60, f % 25].map((n) => String(n).padStart(2, '0')).join(':');
-  const by = H - m - 10 * S;
-  if (Math.floor(time * 1.4) % 2) { ctx.fillStyle = '#ff4d4d'; ctx.fillRect(Math.round(m + 30 * S), Math.round(by - 11 * S), Math.max(3, Math.round(9 * S)), Math.max(3, Math.round(9 * S))); }
-  text('REC   TC ' + tc, m + 48 * S, by, { size: 14, color: AMBER });
-  text(Math.round(fpsS) + ' FPS  ·  ' + crtMat.uniforms.dev.value.x + '×' + crtMat.uniforms.dev.value.y + '  ·  PG ' + String(i + 1).padStart(2, '0'), W - m - 30 * S, by, { size: 14, color: DIM, align: 'right' });
-  audioButtons(m, by);
-  ctx.save(); ctx.translate(m + 12 * S, H / 2); ctx.rotate(-Math.PI / 2);
-  text('PRASH-OS v2.6  //  MOTION PORTFOLIO  //  2026', 0, 0, { size: 12, color: 'rgba(255,179,71,.4)', align: 'center' });
-  ctx.restore();
-}
-// "what's next" cue at the bottom of every section: tells phone users to swipe up, desktop users to scroll.
-// It is also a button. On Work it turns amber once the visitor reaches the last project.
+// ------------------------------------------------------------------ chrome: header + one bottom bar
+const hudNames = { hero: 'HOME', work: 'SELECTED WORK', about: 'ABOUT', contact: 'CONTACT', void: '??? CLASSIFIED' };
 const MAILTO = 'mailto:prashantsawale81@gmail.com?subject=' + encodeURIComponent('Project enquiry via your portfolio');
-const nextNames = { work: 'ABOUT ME', about: 'INTERMISSION', interlude: 'BONUS ROUND', trick: 'CONTACT', contact: '??? CLASSIFIED' };
-function drawNextCue(a) {
-  const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen) return;
-  const last = cur === 'work' && sections.work.atEnd?.();
-  const col = last ? AMBER : 'rgba(166,235,255,.85)';
-  const label = MOBILE ? (last ? 'SEEN THEM ALL?  SWIPE UP FOR ' + nx : 'SWIPE UP  ·  NEXT: ' + nx) : 'SCROLL  ·  NEXT: ' + nx;
-  const fs = MOBILE ? 21 : 15;
-  const cy = sections[cur].cueY?.() ?? (PORTRAIT ? H - 92 * S : H - 112 * S), bob = Math.sin(time * 4) * 4 * S;
-  ctx.save(); ctx.globalAlpha = a * (MOBILE ? 0.9 + 0.1 * Math.sin(time * 3) : 0.75 + 0.25 * Math.sin(time * 3));
-  font(fs); const tw = Math.min(ctx.measureText(label).width, W * 0.9 - 70 * S);
-  const bw = tw + 70 * S, bh = (MOBILE ? 50 : 40) * S, bx = W / 2 - bw / 2, by = cy - bh / 2;
-  ctx.fillStyle = 'rgba(0,6,10,.7)'; ctx.fillRect(bx, by, bw, bh);
-  box(bx, by, bw, bh, { color: col });
-  // chevrons
-  ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, 2 * S);
-  [0, 1].forEach((k) => { const ax = bx + 24 * S, ay = cy + (MOBILE ? 4 : -4) * S - bob * (MOBILE ? 1 : -1) + k * (MOBILE ? -7 : 7) * S, d = MOBILE ? -6 * S : 6 * S;
-    ctx.beginPath(); ctx.moveTo(ax - 7 * S, ay); ctx.lineTo(ax, ay + d); ctx.lineTo(ax + 7 * S, ay); ctx.stroke(); });
-  text(label, bx + 44 * S, cy + 6 * S, { size: fs, color: col, fit: tw });
+const nextNames = { hero: 'MY WORK', work: 'ABOUT ME', about: 'CONTACT', contact: '??? CLASSIFIED' };
+const doDegauss = () => { degaussV = 1; SFX.degauss(); flashV = Math.max(flashV, 0.25); };
+function drawBar(a) {
+  const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L, bh = PORTRAIT ? 46 * CSSPX : 46 * S, y = H - bh - (PORTRAIT ? 20 * CSSPX : 34 * S), g = PORTRAIT ? 8 * CSSPX : 12 * S;
+  const snd = isMuted() ? '♪ OFF' : '♪ ON', sw = PORTRAIT ? 74 * CSSPX : 110 * S;
+  button(snd, R - sw, y, sw, bh, () => setMuted(!isMuted()), { size: 18, color: isMuted() ? 'rgba(166,235,255,.6)' : GREEN, id: 'sound' });
+  if (!PORTRAIT) {
+    const dw = 140 * S; button('DEGAUSS', R - sw - g - dw, y, dw, bh, doDegauss, { size: 18, color: AMBER, id: 'degauss' });
+    const i = order.indexOf(cur); font(18);
+    const w = text(String(i + 1).padStart(2, '0') + ' / ' + String(order.length).padStart(2, '0'), L, y + bh * 0.66, { size: 18, color: GREEN });
+    text(hudNames[cur] || '', L + w + 20 * S, y + bh * 0.66, { size: 18, color: DIM });
+  }
+  // "what's next": the written instruction and the button for it, in one
+  const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen || (cur === 'hero' && !PORTRAIT && sections.hero.open)) return;
+  const last = cur === 'work' && sections.work.atEnd(), browse = cur === 'work' && !last && !MOBILE;
+  const label = MOBILE ? (last ? "THAT'S ALL! SWIPE UP: " : 'SWIPE UP: ') + nx : (browse ? 'SKIP TO ' : 'SCROLL: ') + nx, col = last ? AMBER : CYAN;
+  const cw = PORTRAIT ? R - L - sw - g : 380 * S, x = PORTRAIT ? L : W / 2 - cw / 2, hv = hot(x, y, cw, bh), bob = Math.sin(time * 4) * 2.5 * S;
+  ctx.save(); ctx.globalAlpha = a; plate(x, y, cw, bh, 12 * S);
+  ctx.fillStyle = hv ? 'rgba(166,235,255,.2)' : last ? 'rgba(255,179,71,.18)' : 'rgba(2,8,13,.82)'; ctx.fill(); ctx.strokeStyle = hv ? '#fff' : col; ctx.lineWidth = Math.max(1, (last ? 2.5 : 1.5) * S); ctx.stroke();
+  const ch = 8 * S, ax = x + 26 * S, d = MOBILE ? -1 : 1;
+  ctx.lineWidth = Math.max(1.5, 2.5 * S);
+  [0, 1].forEach((k) => { const ay = y + bh / 2 + d * (k * 8 * S - 8 * S + bob); ctx.beginPath(); ctx.moveTo(ax - ch, ay); ctx.lineTo(ax, ay + d * ch); ctx.lineTo(ax + ch, ay); ctx.stroke(); });
+  text(label, x + 26 * S + (cw - 26 * S) / 2, y + bh * 0.66, { size: 18, align: 'center', color: hv ? '#fff' : col, fit: cw - 70 * S });
   ctx.restore();
-  region(bx, by, bw, bh, () => step(1), 'next-section');
+  region(x, y, cw, bh, () => step(1), 'next-section');
 }
 function drawChrome(a) {
   if (cur === 'boot' || cur === 'project' || (cur === 'void' && sections.void.busy())) return;
   ctx.save(); ctx.globalAlpha = a;
-  const y = 52 * S;
-  link('PRASHANT*SAWALE', W * 0.05, y, () => { menuOpen = false; go('hero'); }, { size: 34, kind: 'bs', color: '#eaf9ff' });
-  if (PORTRAIT) {
-    // three-bar menu button, big enough to hit with a thumb
-    const bw = 30 * S * 1.6, bx = W * 0.95 - bw, by = y - 20 * S * 1.4;
-    ctx.fillStyle = menuOpen ? GREEN : CYAN;
-    for (let i = 0; i < 3; i++) ctx.fillRect(Math.round(bx), Math.round(by + i * 10 * S * 1.4), Math.round(bw), Math.max(2, Math.round(3 * S * 1.4)));
-    region(bx - 16 * S, by - 20 * S, bw + 32 * S, 70 * S, () => { menuOpen = !menuOpen; });
-  } else {
-    let x = W * 0.95;
-    ['contact', 'about', 'work'].forEach((k) => { const w = link(navNames[k], x, y, () => go(k), { size: 18, align: 'right', color: cur === k ? GREEN : CYAN }); x -= w + 34 * S; });
-  }
-  ctx.fillStyle = 'rgba(166,235,255,.18)'; ctx.fillRect(W * 0.05, y + 22 * S, W * 0.9, 1.2 * S);
-  drawHUD();
-  drawNextCue(a);
+  const y = PORTRAIT ? 46 * CSSPX : 74 * S, L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L;
+  if (!menuOpen) drawBar(a);
   if (PORTRAIT && menuOpen) {
-    ctx.fillStyle = 'rgba(0,4,8,.92)'; ctx.fillRect(0, y + 30 * S, W, H);
+    regions = [];   // the page underneath must not take taps
+    ctx.fillStyle = 'rgba(0,4,8,.94)'; ctx.fillRect(0, 0, W, H);
     ['hero', 'work', 'about', 'contact'].forEach((k, i) => {
-      const ly = H * 0.3 + i * 120 * S;
-      text('0' + (i + 1), W * 0.1, ly - 52 * S, { size: 16, color: AMBER });
-      link(k === 'hero' ? 'HOME' : navNames[k], W * 0.1, ly, () => { menuOpen = false; go(k); }, { size: 84, kind: 'bs', color: cur === k ? GREEN : '#eaf9ff' });
+      const ly = H * 0.26 + i * 74 * CSSPX, on = cur === k;
+      ctx.fillStyle = 'rgba(166,235,255,.2)'; ctx.fillRect(L, Math.round(ly + 22 * CSSPX), R - L, 1);
+      text('0' + (i + 1), L, ly, { size: 18, color: AMBER });
+      text(k === 'hero' ? 'HOME' : navNames[k], L + 40 * CSSPX, ly, { size: 88, kind: 'bs', color: on ? GREEN : '#f2fbff' });
+      region(L, ly - 48 * CSSPX, R - L, 70 * CSSPX, () => { menuOpen = false; go(k); }, 'menu:' + k);
     });
-    text('prashantsawale81@gmail.com', W * 0.1, H * 0.86, { size: 18, color: DIM });
+    const bh = 48 * CSSPX, by = H - 24 * CSSPX - bh, g = 8 * CSSPX, bw = (R - L - g) / 2;
+    button(isMuted() ? '♪ SOUND OFF' : '♪ SOUND ON', L, by, bw, bh, () => setMuted(!isMuted()), { size: 18, color: isMuted() ? CYAN : GREEN, id: 'sound' });
+    button('DEGAUSS', L + bw + g, by, bw, bh, () => { menuOpen = false; doDegauss(); }, { size: 18, color: AMBER, id: 'degauss' });
+    button('✉  EMAIL ME', L, by - g - bh, R - L, bh, () => { location.href = MAILTO; }, { size: 20, color: GREEN, solid: true, id: 'menu-mail' });
   }
-  if (PORTRAIT) { ctx.restore(); return; }
-  order.forEach((k, i) => {
-    const px = W - 26 * S, py = H / 2 + (i - (order.length - 1) / 2) * 24 * S, on = k === cur;
-    ctx.fillStyle = on ? GREEN : 'rgba(166,235,255,.4)'; ctx.fillRect(px - (on ? 6 : 3) * S, py - 1.5 * S, (on ? 12 : 6) * S, 3 * S);
-    region(px - 12 * S, py - 10 * S, 24 * S, 20 * S, () => go(k), 'dot:' + k);
-  });
+  link('PRASHANT*SAWALE', L, y, () => { menuOpen = false; go('hero'); }, { size: PORTRAIT ? 48 : 40, kind: 'bs', color: '#f2fbff' });
+  if (PORTRAIT) {
+    // menu button, big enough to hit with a thumb; turns into a cross when open
+    const bw = 28 * CSSPX, bx = R - bw, cy = y - 7 * CSSPX, lw = Math.max(2, Math.round(3 * CSSPX));
+    ctx.strokeStyle = menuOpen ? GREEN : CYAN; ctx.lineWidth = lw; ctx.beginPath();
+    if (menuOpen) { const r = 9 * CSSPX, mx = bx + bw / 2; ctx.moveTo(mx - r, cy - r); ctx.lineTo(mx + r, cy + r); ctx.moveTo(mx + r, cy - r); ctx.lineTo(mx - r, cy + r); }
+    else [-8, 0, 8].forEach((o) => { ctx.moveTo(bx, Math.round(cy + o * CSSPX)); ctx.lineTo(bx + bw, Math.round(cy + o * CSSPX)); });
+    ctx.stroke();
+    region(bx - 14 * CSSPX, cy - 26 * CSSPX, bw + 28 * CSSPX, 52 * CSSPX, () => { menuOpen = !menuOpen; }, 'menu');
+    ctx.restore(); return;
+  }
+  let x = R;
+  ['contact', 'about', 'work'].forEach((k) => { const w = link(navNames[k], x, y, () => go(k), { size: 24, align: 'right', color: cur === k ? GREEN : CYAN }); x -= w + 44 * S; });
   ctx.restore();
 }
 
@@ -1312,7 +1264,7 @@ function resize() {
   CSSPX = dpr / PIX;
   W = Math.floor(DW / PIX); H = Math.floor(DH / PIX); PORTRAIT = W / H < 0.85; S = PORTRAIT ? Math.min(H / 1080, W / 700) : H / 1080;
   renderer.setSize(DW, DH, false);
-  rtScene.setSize(DW, DH); rtA.setSize(DW, DH); rtB.setSize(DW, DH);
+  rtScene.setSize(DW, DH); rtA.setSize(DW, DH); rtB.setSize(DW, DH); rtGlow.setSize(DW >> 2, DH >> 2); glowMat.uniforms.res.value.set(DW, DH); glowMat.uniforms.pix.value = PIX;
   ui.width = W; ui.height = H; uiTex.dispose(); uiTex = makeUITex(); composeMat.uniforms.tUI.value = uiTex; crtMat.uniforms.tUI.value = uiTex;
   crtMat.uniforms.res.value.set(DW, DH); crtMat.uniforms.dev.value.set(DW, DH); crtMat.uniforms.pix.value = PIX;
   dotCache.clear();
@@ -1325,7 +1277,7 @@ addEventListener('resize', resize); window.visualViewport?.addEventListener('res
 function setPointer(e) {
   const u = e.clientX / VW, v = 1 - e.clientY / VH;
   const [cu, cv] = barrel(u, v);
-  pointer.seen = true; pointer.u = cu; pointer.v = cv; pointer.px = cu * W; pointer.py = (1 - cv) * H; pointer.ndc.set(cu * 2 - 1, cv * 2 - 1);
+  pointer.seen = true; pointer.touch = e.pointerType === 'touch'; pointer.u = cu; pointer.v = cv; pointer.px = cu * W; pointer.py = (1 - cv) * H; pointer.ndc.set(cu * 2 - 1, cv * 2 - 1);
 }
 canvas.addEventListener('pointermove', (e) => {
   setPointer(e);
@@ -1349,6 +1301,7 @@ canvas.addEventListener('pointerup', (e) => {
   const s = sections[cur], held = s.busyDrag?.(); s.onUp?.();
   const dy = e.clientY - pointer.sy, dx = e.clientX - pointer.sx;
   if (e.pointerType === 'touch' && Math.abs(dy) > Math.max(90, VH * 0.12) && Math.abs(dy) > Math.abs(dx) * 2) { if (cur !== 'project' && !held && !(cur === 'void' && sections.void.charging?.())) step(dy < 0 ? 1 : -1); return; }
+  if (e.pointerType === 'touch' && s.onSwipe && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) { s.onSwipe(dx < 0 ? 1 : -1); return; }
   const quick = performance.now() - pointer.t0 < 450;
   if (e.pointerType === 'touch' && Math.hypot(dx, dy) > (quick ? 30 : 22)) return;   // a real drag is never a tap
   const tapSlop = e.pointerType === 'touch' ? (quick ? 30 : 22) : 7;
@@ -1387,7 +1340,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { audioLevel, audioStats, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { audioLevel, audioStats, renderer, quality: () => QUALITY, raw: () => regions, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
@@ -1395,23 +1348,27 @@ window.__dbg = Object.assign(dbg, { audioLevel, audioStats, go: (s, o) => go(s, 
     return { cx: u * VW, cy: (1 - v) * VH, label: r.label, fn: r.onClick.toString().slice(0, 70) };
   }) });
 if (new URLSearchParams(location.search).has('skip')) { cur = 'hero'; sections.hero.enter(null); sections.hero.from = 'work'; }
-{ const q = new URLSearchParams(location.search), ss = q.get('s'); if (ss && sections[ss]) { cur = ss; sections[ss].enter?.(null); if (ss === 'project') sections.project.i = +q.get('p') || 0; if (ss === 'work' && q.get('p')) sections.work.setIdx(+q.get('p')); }
+{ const q = new URLSearchParams(location.search), ss = q.get('s'); if (ss && sections[ss]) { cur = ss; sections[ss].enter?.(null); if (ss === 'project') sections.project.set(+q.get('p') || 0, true); if (ss === 'work' && q.get('p')) sections.work.setIdx(+q.get('p')); }
   if (q.has('warm')) setTimeout(() => { dbg.fixedDt = 1 / 30; for (let i = 0; i < 90; i++) frame(true); dbg.fixedDt = 0; }, 2500); }
 // watch the real frame time; if the page can't hold ~50 fps, render fewer pixels (the CRT look hides it)
-const pf = { acc: 0, n: 0, wait: 2.5 };
+const pf = { acc: 0, n: 0, wait: 2.5, before: 0, capped: false };
 function perf(raw) {
   if (dbg.fixedDt || document.hidden || raw > 0.25) return;
   pf.wait -= raw; if (pf.wait > 0) return;            // ignore the first seconds (loading, shader compile)
   pf.acc += raw; pf.n++;
   if (pf.acc < 1.5) return;
   const avg = pf.acc / pf.n; pf.acc = 0; pf.n = 0;
+  if (pf.capped) return;
+  // a cut that did not make frames faster means something else sets the pace (battery saver, a capped
+  // screen): give the sharpness back and leave it alone
+  if (pf.before && avg > pf.before * 0.92) { pf.capped = true; QUALITY = 1; resize(); return; }
+  pf.before = avg > 1 / 45 ? avg : 0;
   const q = avg > 1 / 45 ? Math.max(0.5, QUALITY * 0.8) : avg < 1 / 58 && QUALITY < 1 ? Math.min(1, QUALITY * 1.1) : QUALITY;
   if (Math.abs(q - QUALITY) > 0.01) { QUALITY = q; resize(); pf.wait = 1; }
 }
 function frame(manual) {
   const t0 = performance.now();
   const rawDt = clock.getDelta(); perf(rawDt); const dt = dbg.fixedDt || Math.min(rawDt, 1 / 20); time += dt;
-  if (rawDt > 0) fpsS = lerp(fpsS, 1 / rawDt, 0.05);
   regions = []; wantPointer = false;
   let active = cur, tin = 1, tout = 0, uiA = 1, decay = REDUCED ? 0 : 0.2, power = 1;
 
@@ -1455,6 +1412,7 @@ function frame(manual) {
   composeMat.uniforms.decay.value = decay;
   composeMat.uniforms.flash.value = flashV;
   quad.material = composeMat; renderer.setRenderTarget(rtA); renderer.render(quadScene, quadCam);
+  glowMat.uniforms.t.value = rtA.texture; quad.material = glowMat; renderer.setRenderTarget(rtGlow); renderer.render(quadScene, quadCam);
   crtMat.uniforms.tDiffuse.value = rtA.texture; crtMat.uniforms.time.value = time; crtMat.uniforms.power.value = power;
   crtMat.uniforms.chroma.value = 0.35 + (trans ? 3 : 0) + lastVel * 1.5 + degaussV * 6;
   degaussV *= Math.exp(-dt * 1.7); if (degaussV < 0.003) degaussV = 0; crtMat.uniforms.dg.value = degaussV;

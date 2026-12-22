@@ -34,8 +34,6 @@ const SCENES = {
   work:      { drums: 1, bass: 1, pad: 0.85, arp: 0.8, lead: 0, lp: 16000, dry: 1, room: 0.08 },
   project:   { drums: 0, bass: 0.7, pad: 0.8, arp: 0.45, lead: 0, lp: 950, dry: 0.75, room: 0.25 },   // step back while a film plays
   about:     { drums: 0, bass: 0.55, pad: 1, arp: 0.4, lead: 1, lp: 4200, dry: 1, room: 0.22 },       // intimate: just the melody
-  interlude: { drums: 0, bass: 1, pad: 1, arp: 1, lead: 0, lp: 2200, dry: 1, room: 0.3, riser: true },  // the build
-  trick:     { drums: 1, bass: 1, pad: 0.9, arp: 0.8, lead: 1, lp: 16000, dry: 1, room: 0.08 },       // the drop
   contact:   { drums: 1, bass: 1, pad: 1, arp: 0.9, lead: 1, lp: 16000, dry: 1, room: 0.12 },
   void:      { drums: 1, bass: 1, pad: 1, arp: 0.8, lead: 1, lp: 330, dry: 0.42, room: 1.25, slow: true }, // outside the hall
 };
