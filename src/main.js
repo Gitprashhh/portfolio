@@ -183,7 +183,7 @@ const texLoader = new THREE.TextureLoader();
 function image(src) { total++; const t = texLoader.load(src, tick, undefined, tick); t.colorSpace = THREE.SRGBColorSpace; return t; }
 const heroVid = video('hero', 'media/hero_reel.mp4');
 PROJECTS.forEach((p) => { video(p.id, `media/${p.id}.mp4`, true); p.poster = image(`media/${p.id}.jpg`); p.aspect = p.portrait ? 9 / 16 : 16 / 9; });
-const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_holo.png';
+const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_3d.webp';
 total++; Promise.all([document.fonts.load('40px VT')]).then(() => { tick(); dotCache.clear(); }, tick);
 function playAll(list) { list.forEach((v) => v.paused && v.play().catch(() => {})); }
 
@@ -743,7 +743,7 @@ sections.project = (() => {
   const mmss = (s) => { s = Math.max(0, s | 0); return ((s / 60) | 0) + ':' + String(s % 60).padStart(2, '0'); };
   const N = PROJECTS.length;
   return {
-    scene, camera, i: 0, fit: 1, fitKey: '',
+    scene, camera, i: 0,
     set(i, quiet) {
       this.i = (i + N) % N; sections.work.setIdx(this.i); TINT.project = hexRGB(PROJECTS[this.i].accent);
       if (!quiet) { flashV = 0.35; lastVel = 1; SFX.thunk(); }
@@ -755,15 +755,14 @@ sections.project = (() => {
     },
     drawUI(a) {
       const p = PROJECTS[this.i], v = vids[p.id].v, c = p.accent, narrow = W / H < 1.35, tall = !!p.portrait;
-      const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L, u = PORTRAIT ? CSSPX : S;   // u: phones measure in thumbs, laptops in design px
-      const key = this.i + ':' + W + 'x' + H; if (key !== this.fitKey) { this.fitKey = key; this.fit = 1; }
+      const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L, u = PORTRAIT ? Math.max(CSSPX, S / 0.62) : S;   // u: phones measure in thumbs, laptops in design px; tablets grow with their text
       ctx.save(); ctx.globalAlpha = a;
       // top row: the way back, and where you are
-      const th = PORTRAIT ? 44 * CSSPX : 54 * S, ty0 = PORTRAIT ? 22 * CSSPX : 40 * S;
-      button('◂  ALL WORK', L, ty0, PORTRAIT ? 124 * CSSPX : 200 * S, th, () => go('work', { dur: 0.8 }), { size: 20, id: 'close' });
+      const th = PORTRAIT ? 44 * u : 54 * S, ty0 = PORTRAIT ? 22 * u : 40 * S;
+      button('◂  ALL WORK', L, ty0, PORTRAIT ? 124 * u : 200 * S, th, () => go('work', { dur: 0.8 }), { size: 20, id: 'close' });
       text(String(this.i + 1).padStart(2, '0') + ' / ' + String(N).padStart(2, '0'), R, ty0 + th * 0.64, { size: 20, align: 'right', color: c });
       // bottom row: previous and next project, each with its own frame
-      const nh = PORTRAIT ? 62 * CSSPX : 112 * S, nb = H - (PORTRAIT ? 22 * CSSPX : 40 * S), ny = nb - nh, gap = PORTRAIT ? 8 * CSSPX : 20 * S, nw = (R - L - gap) / 2;
+      const nh = PORTRAIT ? (62 + Math.max(0, Math.min(26, (H / CSSPX - 720) * 0.13))) * u : 112 * S, nb = H - (PORTRAIT ? 22 * u : 40 * S), ny = nb - nh, gap = PORTRAIT ? 8 * u : 20 * S, nw = (R - L - gap) / 2;
       [[-1, L, '◂ PREVIOUS'], [1, L + nw + gap, 'NEXT ▸']].forEach(([d, x, lab]) => {
         const q = PROJECTS[(this.i + d + N) % N], hv = hot(x, ny, nw, nh), img = q.poster.image, pad = 6 * u, ih = nh - 2 * pad, iw = PORTRAIT ? ih * 0.9 : ih * 1.5;
         ctx.save(); plate(x, ny, nw, nh, 12 * u); ctx.fillStyle = hv ? 'rgba(166,235,255,.16)' : 'rgba(6,16,24,.82)'; ctx.fill();
@@ -773,14 +772,29 @@ sections.project = (() => {
         ctx.restore();
         const tx = d < 0 ? ix + iw + 12 * u : ix - 12 * u, al = d < 0 ? 'left' : 'right', fw = nw - iw - 26 * u;
         text(lab, tx, ny + nh * 0.4, { size: 16, align: al, color: q.accent, fit: fw });
-        text(q.title, tx, ny + nh * 0.74, { size: PORTRAIT ? 30 : 38, kind: 'bs', align: al, color: hv ? '#fff' : '#eaf9ff', fit: fw });
+        text(PORTRAIT ? q.short : q.title, tx, ny + nh * 0.74, { size: PORTRAIT ? 30 : 38, kind: 'bs', align: al, color: hv ? '#fff' : '#eaf9ff', fit: fw });
         region(x, ny, nw, nh, () => this.set(this.i + d), d < 0 ? 'prev-project' : 'next-project');
       });
 
       // player
-      const T = ty0 + th + (PORTRAIT ? 18 * CSSPX : 34 * S), B = ny - (PORTRAIT ? 14 * CSSPX : 34 * S), scrub = PORTRAIT ? 30 * CSSPX : 46 * S;
-      let mw, mh, mx = L;
-      if (narrow) { if (tall) { mh = (B - T) * 0.56 * this.fit; mw = mh * 9 / 16; } else { mw = (R - L) * Math.min(1, this.fit); mh = mw * 9 / 16; if (mh > (B - T) * 0.5) { mh = (B - T) * 0.5; mw = mh * 16 / 9; } } }
+      const T = ty0 + th + (PORTRAIT ? 18 * u : 34 * S), B = ny - (PORTRAIT ? 14 * u : 34 * S), scrub = PORTRAIT ? 30 * u : 46 * S;
+      const spec = [['CLIENT', p.client], ['ROLE', p.role], ['CRAFT', p.tools], ['YEAR', p.year]].filter((r) => r[1]);
+      let mw, mh, mx = L, pl = null;
+      if (narrow) {
+        // phones: the video gets its full size first, then the longest set of words that still fits.
+        // Whatever is left over becomes line spacing, so short and tall phones both end exactly at the bottom cards.
+        const cw = R - L, AV = B - T, brief1 = p.brief.split(/[.:] /)[0].replace(/\.?$/, '.'), pickS = (...ks) => spec.filter((q) => ks.includes(q[0]));
+        font(17); const kw = ctx.measureText('CLIENT  ').width, rowsOf = (l) => l.reduce((n, q) => n + lines(q[1], cw - kw, { size: 17 }), 0);
+        const want = tall ? cw * (AV > cw * 2 ? 0.64 : 0.6) * 16 / 9 : Math.min(cw * 9 / 16, AV * 0.55), sets = tall ? [pickS('ROLE', 'CRAFT'), pickS('ROLE')] : [spec, pickS('CLIENT', 'ROLE', 'CRAFT'), pickS('CLIENT', 'ROLE')];
+        const tries = [[p.brief, sets[0]], [brief1, sets[0]], ...sets.slice(1).map((l) => [brief1, l]), ['', sets[sets.length - 1]]];
+        for (const [b, l] of tries) {
+          const n = b ? lines(b, cw, { size: 20 }) : 0, rs = rowsOf(l), words = scrub + (tall ? 24 : 78) * u + n * 21 * u + rs * 20.5 * u + l.length * 6 * u + (tall ? 0 : 62 * u);
+          pl = { b, l, n, rows: n + rs + l.length * 0.5, room: AV - words };
+          if (pl.room >= want * (u > CSSPX * 1.05 ? 0.72 : tall ? 0.86 : 0.995)) break;   // tablets have width to spare: keep the words
+        }
+        mh = Math.min(want, pl.room); mw = tall ? mh * 9 / 16 : mh * 16 / 9; mx = L;
+        pl.air = Math.max(0, Math.min(22 * u, (pl.room - mh) / Math.max(1, pl.l.length + 1.5 + pl.n * 0.3)));
+      }
       else if (tall) { mh = B - T - scrub; mw = mh * 9 / 16; mx = W * 0.17; }
       else { mw = Math.min(W * 0.58, (B - T - scrub) * 16 / 9); mh = mw * 9 / 16; }
       const my = narrow || tall ? T : T + (B - T - scrub - mh) / 2;
@@ -811,42 +825,46 @@ sections.project = (() => {
       region(mx, sy - 16 * u, sw, 32 * u, () => { if (dur) v.currentTime = clamp01((pointer.px - mx) / sw) * dur; }, 'scrub');
 
       // words
-      const spec = [['CLIENT', p.client], ['ROLE', p.role], ['CRAFT', p.tools], ['YEAR', p.year]].filter((r) => r[1]);
-      const specs = (x, y, w, lh) => {
+      const specs = (x, y, w, lh, list = spec) => {
         font(17); const kw = ctx.measureText('CLIENT  ').width;
-        spec.forEach(([k, val]) => {
+        list.forEach(([k, val]) => {
           ctx.fillStyle = 'rgba(166,235,255,.2)'; ctx.fillRect(Math.round(x), Math.round(y - lh * 0.72), Math.round(w), 1);
           text(k, x, y, { size: 17, color: c }); y = wrap(val, x + kw, y, w - kw, lh * 0.82, { size: 17, color: '#d5f3ff' }) + lh * 0.24;
         });
         return y;
       };
-      const orig2 = (x, y, w, h) => button(w < 150 * CSSPX ? '⤢ ORIGINAL' : '⤢  VIEW ORIGINAL', x, y, w, h, () => openOriginal(p, v), { color: AMBER, size: 22, id: 'view-original' });
-      let end;
+      const orig2 = (x, y, w, h) => button(w < 150 * u ? '⤢ ORIGINAL' : '⤢  VIEW ORIGINAL', x, y, w, h, () => openOriginal(p, v), { color: AMBER, size: 22, id: 'view-original' });
       if (!narrow) {
         const tx = mx + mw + W * 0.045, tw = Math.min(R - tx, W * 0.46), lh = 34 * S; let y = T + 62 * S;
         y = wrap(p.title, tx, y, tw, 70 * S, { size: tall ? 92 : 78, kind: 'bs', color: '#f2fbff' }) - 22 * S;
         y = wrap(p.cat, tx, y, tw, 32 * S, { size: 21, color: c }) + 18 * S;
         y = wrap(p.brief, tx, y, tw, lh, { size: 22, color: '#d5f3ff' }) + 20 * S;
         y = specs(tx, y, tw, 38 * S);
-        orig2(tx, Math.min(y + 2 * S, B - 60 * S), Math.min(tw, 330 * S), 60 * S); end = 0;
+        orig2(tx, Math.min(y + 2 * S, B - 60 * S), Math.min(tw, 330 * S), 60 * S);
       } else if (tall) {
-        // vertical video: title and button use the space beside it
-        const tx = mx + mw + 16 * u, tw = R - tx; let y = my + 28 * u;
-        y = wrap(p.title, tx, y, tw, 34 * u, { size: PORTRAIT ? 70 : 64, kind: 'bs', color: '#f2fbff' }) - 6 * u;
-        y = wrap(p.cat, tx, y, tw, 20 * u, { size: 19, color: c }) + 8 * u;
-        const oh = 52 * u; orig2(tx, Math.max(y, my + mh - oh), tw, oh);
-        y = my + mh + scrub + 16 * u;
-        y = wrap(p.brief, L, y, R - L, 21 * u, { size: 20, color: '#d5f3ff' }) + 10 * u;
-        end = specs(L, y, R - L, 25 * u);
+        // vertical video: title, client, year and the button use the space beside it
+        const tx = mx + mw + 16 * u, tw = R - tx; let y = my + 28 * u, ts = 70;
+        font(ts, 'bs'); const longest = Math.max(...p.title.split(' ').map((q) => ctx.measureText(q).width)); if (longest > tw) ts *= tw / longest * 0.97;
+        y = wrap(p.title, tx, y, tw, 34 * u, { size: ts, kind: 'bs', color: '#f2fbff' }) - 6 * u;
+        y = wrap(p.cat, tx, y, tw, 20 * u, { size: 19, color: c }) + 14 * u;
+        const oh = 52 * u, oy = my + mh - oh;
+        [['CLIENT', p.client], ['YEAR', p.year]].forEach(([k, val]) => {
+          if (!val || y + 26 * u > oy) return;
+          ctx.fillStyle = 'rgba(166,235,255,.2)'; ctx.fillRect(Math.round(tx), Math.round(y - 14 * u), Math.round(tw), 1);
+          text(k, tx, y + 2 * u, { size: 15, color: c }); y = wrap(val, tx, y + 20 * u, tw, 18 * u, { size: 17, color: '#d5f3ff' }) + 10 * u;
+        });
+        orig2(tx, oy, tw, oh);
+        y = my + mh + scrub + 14 * u + pl.air * 0.5;
+        if (pl.b) y = wrap(pl.b, L, y, R - L, 21 * u + Math.min(5 * u, pl.air), { size: 20, color: '#d5f3ff' }) + 6 * u + pl.air;
+        specs(L, y, R - L, 25 * u + pl.air, pl.l);
       } else {
         let y = my + mh + scrub + 28 * u;
         text(p.title, L, y, { size: 74, kind: 'bs', color: '#f2fbff', fit: R - L }); y += 24 * u;
         text(p.cat, L, y, { size: 20, color: c, fit: R - L }); y += 26 * u;
-        y = wrap(p.brief, L, y, R - L, 21 * u, { size: 20, color: '#d5f3ff' }) + 10 * u;
-        y = specs(L, y, R - L, 25 * u);
-        orig2(L, Math.min(y, B - 50 * u), R - L, 50 * u); end = y + 50 * u;
+        if (pl.b) y = wrap(pl.b, L, y, R - L, 21 * u + Math.min(5 * u, pl.air), { size: 20, color: '#d5f3ff' }) + 6 * u + pl.air;
+        specs(L, y, R - L, 25 * u + pl.air, pl.l);
+        orig2(L, B - 50 * u, R - L, 50 * u);
       }
-      if (end > B + 2 && this.fit > 0.5) this.fit -= 0.04;   // small screens: the player gives way to the words
       ctx.restore();
     },
     onWheel() { return true; },
@@ -894,7 +912,7 @@ sections.about = (() => {
   const dust = O.makeDust(160, 7, 0x8dffb4); scene.add(dust.points);
   const key = new THREE.DirectionalLight(0xe6fff0, 1.4); key.position.set(-3, 3, 4); scene.add(key);
   const glow = new THREE.PointLight(0x5ff6ff, 4, 4, 1.6); glow.position.set(0, -0.6, 0.6); scene.add(glow);
-  let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null;
+  let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null, idle = 9, show = 0, lastTurn = 0;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(), hit = new THREE.Vector3(), tmpV = new THREE.Vector3();
   // phone layout: measured from the bottom bar up (services, bio, name, hint); the bust gets everything that is left
   const BIO = "I'm a SaaS motion designer who builds with code and 3D, mostly for brands in health and safety. Every frame here is my own work.", BIO_S = 'SaaS motion designer. I build with code and 3D, mostly for health and safety brands.';
@@ -909,19 +927,34 @@ sections.about = (() => {
     PH.base = (H / 2 - (head + (room + size) / 2)) * wpp + 0.2 * PH.scale;
   };
   const rescan = () => { t0 = time - 0.2; holo.uniforms.glitch.value = 1; };
+  let started = false;
   return {
     scene, camera,
-    enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; },
+    // builds the figure a few ms at a time, from the moment the photo has loaded
+    prep(ms) {
+      if (built) return true;
+      if (!started) { if (!meImg.complete || !meImg.naturalWidth) return false; holo.start(meImg, MOBILE ? 0.55 : 1); started = true; }
+      return (built = holo.work(ms));
+    },
+    enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; spin = 0; spinV = 0; idle = 9; show = 0; lastTurn = 0; },
     update(dt, { tin, tout }) { grid.material.uniforms.time.value = time * 0.5; dust.update(dt, time);
       if (PORTRAIT) solvePH();
-      if (!built && meImg.complete && meImg.naturalWidth) { holo.build(meImg); built = true; }
+      if (!this.prep(8)) t0 = time + 0.1;   // opened before it was ready: finish first, then assemble
       holo.update(dt, time); proj.update(dt, time); proj.U.alpha.value = 1 - ease(tout); proj.U.px.value = 3 * renderer.domElement.height / 1080;
       holo.uniforms.build.value = clamp01((time - t0) / 2.4);
       holo.uniforms.px.value = 2.0 * (renderer.domElement.height / 1080) * (MOBILE ? 1.36 : 1);
       holo.setAlpha(1 - ease(tout));
       if (Math.random() < dt * 0.25) holo.uniforms.glitch.value = Math.max(holo.uniforms.glitch.value, 0.5);
-      if (!drag) { spinV *= Math.exp(-dt * 2); spin += spinV * dt; spin = lerp(spin, Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18, 1 - Math.exp(-dt * 1.2)); }
-      spin = Math.max(-0.45, Math.min(0.45, spin));
+      // left alone it sways, and every so often makes one slow full turn. By hand it spins all the way round.
+      if (!drag) {
+        spinV *= Math.exp(-dt * 1.6); spin += spinV * dt; idle += dt;
+        if (Math.abs(spinV) < 0.4 && idle > 2.2) {
+          show += dt; const cyc = show % 15, k = clamp01((cyc - 6) / 8), turn = REDUCED ? 0 : (k * k * k * (k * (k * 6 - 15) + 10)) * Math.PI * 2;
+          const home = Math.round((spin - lastTurn) / (Math.PI * 2)) * Math.PI * 2; spin += turn - lastTurn; if (cyc < dt) lastTurn = 0; lastTurn = turn;
+          const goal = home + turn + (Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18) * (1 - Math.sin(k * Math.PI)); spin = lerp(spin, goal, 1 - Math.exp(-dt * 1.6));
+        }
+      }
+      if (dbg.pose !== undefined) spin = dbg.pose;
       const g = holo.group; g.rotation.y = spin; g.rotation.x = Math.sin(time * 0.3) * 0.06 - pointer.ndc.y * 0.08;
       if (PORTRAIT) { const k = PH.scale; g.position.set(0, PH.base + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(k); }
       else { g.position.set(W / H < 1.35 ? 1.0 : 1.35, -1.18 + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(1.16); }
@@ -935,7 +968,7 @@ sections.about = (() => {
       if (on) holo.uniforms.ptr.value.copy(g.worldToLocal(hit.clone()));
       holo.uniforms.ptrAmt.value = lerp(holo.uniforms.ptrAmt.value, on && (!MOBILE || pointer.down) ? 1 : 0, 1 - Math.exp(-dt * 6));
       // screen anchor beside the head for the ID tags
-      tmpV.set(0.42, 1.7, 0); g.localToWorld(tmpV); tmpV.project(camera);
+      tmpV.set(0.44, 1.7, 0).multiplyScalar(g.scale.x).add(g.position); tmpV.project(camera);   // beside the head, and it stays put while he turns
       anchor = [(tmpV.x + 1) / 2 * W, (1 - tmpV.y) / 2 * H];
       const lp = holo.uniforms.ptr.value; wantPointer = wantPointer || (on && Math.abs(lp.x) < 0.8 && lp.y > 0 && lp.y < 2.1) || !!drag;
     },
@@ -977,11 +1010,11 @@ sections.about = (() => {
         const tags = ['ID   // PRASHANT SAWALE', 'ROLE // SAAS MOTION DESIGNER', 'BASE // INDIA', 'LINK // ' + (Math.floor(time * 2) % 2 ? '● ' : '  ') + 'LIVE'];
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
-      const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
+      const hint = PORTRAIT ? 'drag to spin me round · tap to re-scan' : (MOBILE ? 'swipe to spin me round  ·  tap to re-scan' : 'drag to spin me round  ·  click to re-scan');
       text(hint, PORTRAIT ? W / 2 : W * 0.74, PORTRAIT ? PH.hintY : barTop() - 6 * S, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
       ctx.restore();
     },
-    onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
+    onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; spinV = 0; idle = 0; show = 0; lastTurn = 0; },
     onMove() { if (drag) { const nx = pointer.px; drag.moved += Math.abs(nx - drag.last); spin = drag.s + (nx - drag.x) / W * 4; spinV = (nx - drag.last) / W * 4 * 60; drag.last = nx; } },
     onUp() { drag = null; },
     onClick() { rescan(); },
@@ -1004,6 +1037,14 @@ sections.contact = (() => {
   const av = new THREE.Vector2(), q = new THREE.Quaternion(), rest = new THREE.Quaternion(), eu = new THREE.Euler(), ax = new THREE.Vector3();
   const EMAIL = 'prashantsawale81@gmail.com';
   let t0 = 0, copiedT = -9, sentT = -9, drag = null, idle = 9, hover = false, open = 0;
+  // phone layout: buttons and headline stack up from the bar; the disk is centred in what is left and sized to stay on screen when open
+  const phone = () => {
+    const u = CSSPX, cw = W * 0.88, big = 62 * u, small = 48 * u, g = 10 * u, yb = barTop() - 26 * u - small - g - big, h2 = yb - 58 * u;
+    font(124, 'bs'); const m = ctx.measureText('GOT A PROJECT?'), cap = m.actualBoundingBoxAscent * Math.min(1, cw / m.width), h1 = h2 - cap - 18 * u;
+    const head = 70 * u, room = h1 - cap - 14 * u - head, wpp = 2 * Math.tan(THREE.MathUtils.degToRad(18)) * 4.6 / H;
+    const k = Math.min(W * 0.84 * wpp / 1.43, room * 0.94 * wpp / 1.12), size = 1.12 * k / wpp, hint = room - size > 44 * u;
+    return { u, big, small, g, yb, h1, h2, k, y: (H / 2 - (head + (room - (hint ? 24 * u : 0)) / 2)) * wpp, hintY: hint ? h1 - cap - 20 * u : 0 };
+  };
   const send = () => { sentT = time; av.set(0, 14); idle = 0; location.href = MAILTO; };
   return {
     scene, camera,
@@ -1011,7 +1052,7 @@ sections.contact = (() => {
     busyDrag() { return !!drag; },
     update(dt, { tin, tout }) {
       stars.rotation.y += dt * 0.01; globe.rotation.y += dt * 0.18; grid.material.uniforms.time.value = time * 0.4;
-      const e = ease(tin), x = PORTRAIT ? 0 : Math.min(1.35, 0.82 * W / H), y = PORTRAIT ? (H / W < 1.95 ? 0.72 : 0.62) : 0.08, k = PORTRAIT ? 0.8 * Math.min(1, H / W / 2.1) : 1.18;
+      const e = ease(tin), ph = PORTRAIT ? phone() : null, x = PORTRAIT ? 0.06 * ph.k * open : Math.min(1.35, 0.82 * W / H), y = PORTRAIT ? ph.y : 0.08, k = PORTRAIT ? ph.k : 1.18;
       globe.position.set(PORTRAIT ? 0 : 1.6, PORTRAIT ? 0.8 : 0.1, -3);
       fl.group.position.set(x, y + Math.sin(time * 1.2) * 0.04 - (1 - e) * 1.6, -ease(tout) * 4); fl.group.scale.setScalar(k * lerp(0.5, 1, e)); key.target.position.set(x, y, 0);
       // it can be spun by hand; left alone it turns back so the address on the label stays readable
@@ -1031,7 +1072,7 @@ sections.contact = (() => {
       const cx = PORTRAIT ? W / 2 : L, al = PORTRAIT ? 'center' : 'left', cw = PORTRAIT ? W - 2 * L : Math.min(W * 0.46, 860 * S);
       const u = PORTRAIT ? CSSPX : S, big = PORTRAIT ? 62 * CSSPX : 96 * S, small = PORTRAIT ? 48 * CSSPX : 60 * S, g = PORTRAIT ? 10 * CSSPX : 16 * S;
       // the buttons: phones stack up from the bar, laptops sit under the headline
-      const yb = PORTRAIT ? barTop() - 26 * CSSPX - small - g - big : H * 0.56, bx = L;
+      const ph = PORTRAIT ? phone() : null, yb = PORTRAIT ? ph.yb : H * 0.56, bx = L;
       const n = Math.floor(clamp01((el - 0.6) / 1) * EMAIL.length);
       ctx.save(); ctx.globalAlpha *= k(0.35);
       button('✉  EMAIL ME', bx, yb, cw, big, send, { color: GREEN, solid: true, size: PORTRAIT ? 34 : 36, id: 'contact-mail', sub: time - sentT < 2.5 ? 'opening your mail app…' : EMAIL.slice(0, n) || ' ' });
@@ -1040,8 +1081,9 @@ sections.contact = (() => {
       button('◎  INSTAGRAM', bx + hw + g, y2, hw, small, () => window.open('https://instagram.com/prashfeels', '_blank'), { size: 20, id: 'contact-ig' });
       ctx.restore();
       // headline
-      const hs = PORTRAIT ? 124 : 150, lh = PORTRAIT ? 62 * CSSPX : 136 * S, hy = PORTRAIT ? yb - 58 * CSSPX : H * 0.3;
-      const h1 = PORTRAIT ? hy - lh * 0.86 : hy, h2 = PORTRAIT ? hy : hy + lh;
+      const hs = PORTRAIT ? 124 : 150, lh = 136 * S, hy = H * 0.3;
+      const h1 = PORTRAIT ? ph.h1 : hy, h2 = PORTRAIT ? ph.h2 : hy + lh;
+      if (PORTRAIT && ph.hintY) text('tap the disk to write to me', cx, ph.hintY, { size: 16, align: 'center', color: '#9fe8b8', alpha: k(0.6), fit: cw });
       text('GOT A PROJECT?', cx, h1 + (1 - k(0.05)) * 20 * S, { size: hs, kind: 'bs', align: al, color: '#f2fbff', alpha: k(0.05), fit: cw });
       text("LET'S TALK.", cx, h2 + (1 - k(0.15)) * 20 * S, { size: hs, kind: 'bs', align: al, color: GREEN, alpha: k(0.15), fit: cw });
       text(PORTRAIT ? 'Product films, explainers, 3D and data stories.' : 'Product films, explainers, 3D worlds and data stories.', cx, h2 + (PORTRAIT ? 28 * CSSPX : 54 * S), { size: 21, align: al, color: '#d5f3ff', alpha: k(0.25), fit: cw });
@@ -1392,6 +1434,16 @@ function perf(raw) {
   const q = avg > 1 / 45 ? Math.max(0.5, QUALITY * 0.8) : avg < 1 / 58 && QUALITY < 1 ? Math.min(1, QUALITY * 1.1) : QUALITY;
   if (Math.abs(q - QUALITY) > 0.01) { QUALITY = q; resize(); pf.wait = 1; }
 }
+// First visits used to freeze while the graphics driver compiled that page's shaders. Compile them ahead of time in the
+// background, one page after another, then draw each page once at 4x4 px so its geometry is already on the card.
+const ahead = { q: ['work', 'about', 'contact', 'project', 'void'].filter((n) => sections[n]?.scene), busy: false, wait: 20, rt: null };
+function warmAhead() {
+  if (ahead.busy || !ahead.q.length || trans || swap || ahead.wait-- > 0) return;
+  const n = ahead.q[0], sec = sections[n]; if (n === 'about' && !sec.prep(0)) { if (ahead.q.length > 1) ahead.q.push(ahead.q.shift()); return; }
+  ahead.busy = true; ahead.rt ||= new THREE.WebGLRenderTarget(4, 4, { type: rtScene.texture.type });
+  renderer.setRenderTarget(rtScene); const done = renderer.compileAsync(sec.scene, sec.camera); renderer.setRenderTarget(null);
+  done.then(() => { renderer.setRenderTarget(ahead.rt); renderer.render(sec.scene, sec.camera); renderer.setRenderTarget(null); }).catch(() => {}).finally(() => { ahead.q.shift(); ahead.busy = false; ahead.wait = 6; });
+}
 function frame(manual) {
   const t0 = performance.now();
   const rawDt = clock.getDelta(); perf(rawDt); const dt = dbg.fixedDt || Math.min(rawDt, 1 / 20); time += dt;
@@ -1417,6 +1469,8 @@ function frame(manual) {
 
   const sec = sections[active];
   sec.update(dt, { tin, tout });
+  if (active !== 'about') sections.about.prep(cur === 'boot' ? 5 : 2.5);
+  warmAhead();
   renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear();
   renderer.render(sec.scene, sec.camera);
 
