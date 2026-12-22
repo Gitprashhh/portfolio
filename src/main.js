@@ -183,8 +183,7 @@ const texLoader = new THREE.TextureLoader();
 function image(src) { total++; const t = texLoader.load(src, tick, undefined, tick); t.colorSpace = THREE.SRGBColorSpace; return t; }
 const heroVid = video('hero', 'media/hero_reel.mp4');
 PROJECTS.forEach((p) => { video(p.id, `media/${p.id}.mp4`, true); p.poster = image(`media/${p.id}.jpg`); p.aspect = p.portrait ? 9 / 16 : 16 / 9; });
-const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_3d.webp';
-const meDepth = new Image(); total++; meDepth.onload = tick; meDepth.src = 'media/me_3d_depth.png';
+const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_holo.png';
 total++; Promise.all([document.fonts.load('40px VT')]).then(() => { tick(); dotCache.clear(); }, tick);
 function playAll(list) { list.forEach((v) => v.paused && v.play().catch(() => {})); }
 
@@ -913,7 +912,7 @@ sections.about = (() => {
   const dust = O.makeDust(160, 7, 0x8dffb4); scene.add(dust.points);
   const key = new THREE.DirectionalLight(0xe6fff0, 1.4); key.position.set(-3, 3, 4); scene.add(key);
   const glow = new THREE.PointLight(0x5ff6ff, 4, 4, 1.6); glow.position.set(0, -0.6, 0.6); scene.add(glow);
-  let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null, idle = 9, show = 0, lastTurn = 0;
+  let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(), hit = new THREE.Vector3(), tmpV = new THREE.Vector3();
   // phone layout: measured from the bottom bar up (services, bio, name, hint); the bust gets everything that is left
   const BIO = "I'm a SaaS motion designer who builds with code and 3D, mostly for brands in health and safety. Every frame here is my own work.", BIO_S = 'SaaS motion designer. I build with code and 3D, mostly for health and safety brands.';
@@ -928,33 +927,21 @@ sections.about = (() => {
     PH.base = (H / 2 - (head + (room + size) / 2)) * wpp + 0.2 * PH.scale;
   };
   const rescan = () => { t0 = time - 0.2; holo.uniforms.glitch.value = 1; };
-  let started = false;
   return {
     scene, camera,
-    // builds the figure a few ms at a time, from the moment the photo has loaded
-    prep(ms) {
-      if (built) return true;
-      if (!started) { if (!meImg.complete || !meImg.naturalWidth || !meDepth.complete || !meDepth.naturalWidth) return false; holo.start(meImg, meDepth, MOBILE ? 0.55 : 1); started = true; }
-      return (built = holo.work(ms));
-    },
-    enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; spin = 0; spinV = 0; idle = 9; show = 0; lastTurn = 0; },
+    // builds the figure while another page is showing, so opening About never waits for it
+    prep() { if (!built && meImg.complete && meImg.naturalWidth) { holo.build(meImg); built = true; } return built; },
+    enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; },
     update(dt, { tin, tout }) { grid.material.uniforms.time.value = time * 0.5; dust.update(dt, time);
       if (PORTRAIT) solvePH();
-      if (!this.prep(8)) t0 = time + 0.1;   // opened before it was ready: finish first, then assemble
+      this.prep();
       holo.update(dt, time); proj.update(dt, time); proj.U.alpha.value = 1 - ease(tout); proj.U.px.value = 3 * renderer.domElement.height / 1080;
       holo.uniforms.build.value = clamp01((time - t0) / 2.4);
       holo.uniforms.px.value = 2.0 * (renderer.domElement.height / 1080) * (MOBILE ? 1.36 : 1);
       holo.setAlpha(1 - ease(tout));
       if (Math.random() < dt * 0.25) holo.uniforms.glitch.value = Math.max(holo.uniforms.glitch.value, 0.5);
-      // left alone it sways, and every so often makes one slow full turn. By hand it spins all the way round.
-      if (!drag) {
-        spinV *= Math.exp(-dt * 1.6); spin += spinV * dt; idle += dt;
-        if (Math.abs(spinV) < 0.4 && idle > 2.2) {
-          show += dt; const cyc = show % 15, k = clamp01((cyc - 6) / 8), turn = REDUCED ? 0 : (k * k * k * (k * (k * 6 - 15) + 10)) * Math.PI * 2;
-          const home = Math.round((spin - lastTurn) / (Math.PI * 2)) * Math.PI * 2; spin += turn - lastTurn; if (cyc < dt) lastTurn = 0; lastTurn = turn;
-          const goal = home + turn + (Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18) * (1 - Math.sin(k * Math.PI)); spin = lerp(spin, goal, 1 - Math.exp(-dt * 1.6));
-        }
-      }
+      if (!drag) { spinV *= Math.exp(-dt * 2); spin += spinV * dt; spin = lerp(spin, Math.sin(time * 0.45) * 0.28 + pointer.ndc.x * 0.18, 1 - Math.exp(-dt * 1.2)); }
+      spin = Math.max(-0.45, Math.min(0.45, spin));
       if (dbg.pose !== undefined) spin = dbg.pose;
       const g = holo.group; g.rotation.y = spin; g.rotation.x = Math.sin(time * 0.3) * 0.06 - pointer.ndc.y * 0.08;
       if (PORTRAIT) { const k = PH.scale; g.position.set(0, PH.base + Math.sin(time) * 0.02, -ease(tout) * 3); g.scale.setScalar(k); }
@@ -969,7 +956,7 @@ sections.about = (() => {
       if (on) holo.uniforms.ptr.value.copy(g.worldToLocal(hit.clone()));
       holo.uniforms.ptrAmt.value = lerp(holo.uniforms.ptrAmt.value, on && (!MOBILE || pointer.down) ? 1 : 0, 1 - Math.exp(-dt * 6));
       // screen anchor beside the head for the ID tags
-      tmpV.set(0.44, 1.7, 0).multiplyScalar(g.scale.x).add(g.position); tmpV.project(camera);   // beside the head, and it stays put while he turns
+      tmpV.set(0.42, 1.7, 0); g.localToWorld(tmpV); tmpV.project(camera);
       anchor = [(tmpV.x + 1) / 2 * W, (1 - tmpV.y) / 2 * H];
       const lp = holo.uniforms.ptr.value; wantPointer = wantPointer || (on && Math.abs(lp.x) < 0.8 && lp.y > 0 && lp.y < 2.1) || !!drag;
     },
@@ -1011,11 +998,11 @@ sections.about = (() => {
         const tags = ['ID   // PRASHANT SAWALE', 'ROLE // SAAS MOTION DESIGNER', 'BASE // INDIA', 'LINK // ' + (Math.floor(time * 2) % 2 ? '● ' : '  ') + 'LIVE'];
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
-      const hint = PORTRAIT ? 'drag to spin me round · tap to re-scan' : (MOBILE ? 'swipe to spin me round  ·  tap to re-scan' : 'drag to spin me round  ·  click to re-scan');
+      const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
       text(hint, PORTRAIT ? W / 2 : W * 0.74, PORTRAIT ? PH.hintY : barTop() - 6 * S, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
       ctx.restore();
     },
-    onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; spinV = 0; idle = 0; show = 0; lastTurn = 0; },
+    onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
     onMove() { if (drag) { const nx = pointer.px; drag.moved += Math.abs(nx - drag.last); spin = drag.s + (nx - drag.x) / W * 4; spinV = (nx - drag.last) / W * 4 * 60; drag.last = nx; } },
     onUp() { drag = null; },
     onClick() { rescan(); },
@@ -1440,7 +1427,7 @@ function perf(raw) {
 const ahead = { q: ['work', 'about', 'contact', 'project', 'void'].filter((n) => sections[n]?.scene), busy: false, wait: 20, rt: null };
 function warmAhead() {
   if (ahead.busy || !ahead.q.length || trans || swap || ahead.wait-- > 0) return;
-  const n = ahead.q[0], sec = sections[n]; if (n === 'about' && !sec.prep(0)) { if (ahead.q.length > 1) ahead.q.push(ahead.q.shift()); return; }
+  const n = ahead.q[0], sec = sections[n]; if (n === 'about' && !sec.prep()) { if (ahead.q.length > 1) ahead.q.push(ahead.q.shift()); return; }
   ahead.busy = true; ahead.rt ||= new THREE.WebGLRenderTarget(4, 4, { type: rtScene.texture.type });
   renderer.setRenderTarget(rtScene); const done = renderer.compileAsync(sec.scene, sec.camera); renderer.setRenderTarget(null);
   done.then(() => { renderer.setRenderTarget(ahead.rt); renderer.render(sec.scene, sec.camera); renderer.setRenderTarget(null); }).catch(() => {}).finally(() => { ahead.q.shift(); ahead.busy = false; ahead.wait = 6; });
@@ -1470,7 +1457,7 @@ function frame(manual) {
 
   const sec = sections[active];
   sec.update(dt, { tin, tout });
-  if (active !== 'about') sections.about.prep(cur === 'boot' ? 5 : 2.5);
+  if (active !== 'about') sections.about.prep();
   warmAhead();
   renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear();
   renderer.render(sec.scene, sec.camera);

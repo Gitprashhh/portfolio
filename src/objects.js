@@ -516,7 +516,7 @@ export function makeSkyline({ n = 140, haze = 0x2a1c1a } = {}) {
 
 
 // ---------------- HOLOGRAM: a point-cloud bust projected up from an emitter (About section)
-// Built from media/me_3d.webp, which tools/bake_bust.py makes from tools/me_holo.png (light, depth, edges, mask) and the photo.
+// Built from media/me_holo.png: R = brightness, G = depth (Depth Anything V2), B = edges, A = mask.
 export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
   const group = new THREE.Group();
   const uniforms = {
@@ -527,8 +527,8 @@ export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
   const mat = new THREE.ShaderMaterial({
     uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */`
-      attribute float aB, aE, aR, aH, aW, aS; attribute vec3 aN; uniform float time, build, glitch, ptrAmt, px, height; uniform vec3 ptr;
-      varying float vB, vE, vA, vScan, vF;
+      attribute float aB, aE, aR; uniform float time, build, glitch, ptrAmt, px, height; uniform vec3 ptr;
+      varying float vB, vE, vA, vScan;
       float h1(float n){ return fract(sin(n)*43758.5453); }
       void main(){
         vec3 p = position; float yN = p.y / height;
@@ -544,33 +544,27 @@ export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
         vec2 d = p.xy - ptr.xy; float dl = length(d);
         float push = ptrAmt * smoothstep(0.42, 0., dl);
         p.xy += normalize(d + 1e-4) * push * 0.22; p.z += push * 0.18;
-        p.xz += aH * sin(time*1.1 + p.y*7. + aR*2.) * vec2(.006, .004);   // the loose hair breathes a little
-        p += (vec3(h1(aR*13.), h1(aR*17.), h1(aR*23.)) - .5) * 0.006 * aS * aS * sin(time*3. + aR*40.);   // every grain drifts; the fine ones on the face less, so the eyes stay clear
+        p += (vec3(h1(aR*13.), h1(aR*17.), h1(aR*23.)) - .5) * 0.006 * sin(time*3. + aR*40.);
         vec4 mv = modelViewMatrix * vec4(p, 1.);
         gl_Position = projectionMatrix * mv;
-        // solid, not see-through: a point facing away from you is not drawn (while it assembles, everything is)
-        float face = dot(normalize(normalMatrix * aN), normalize(-mv.xyz)); vF = mix(1., smoothstep(0., .12, face) * max(face, .17) * aW, k);   // steep ground holds more points, so each one is dimmer
-        if (vF < .01) gl_Position = vec4(2., 2., 2., 1.);
-        gl_PointSize = px * aS * (0.55 + aB*0.5 + aE*0.35) * (5.4 / -mv.z);
+        gl_PointSize = px * (0.55 + aB*0.5 + aE*0.35) * (5.4 / -mv.z);
         vScan = smoothstep(0.035, 0., abs(yN - fract(time*0.32)));
         vB = aB; vE = aE; vA = k;
       }`,
     fragmentShader: /* glsl */`
-      uniform vec3 col; uniform float time, alpha; varying float vB, vE, vA, vScan, vF;
+      uniform vec3 col; uniform float time, alpha; varying float vB, vE, vA, vScan;
       void main(){
         vec2 c = gl_PointCoord - .5; float r = dot(c, c); if (r > .25) discard;
         float soft = smoothstep(.25, .02, r);
         float flick = .92 + .08*sin(time*47.) ;
         float lum = pow(vB, 1.7);
         vec3 c1 = col*(0.05 + lum*0.85) + vec3(.75,1.,1.)*(lum*lum*0.35 + vE*0.35 + vScan*0.8);
-        gl_FragColor = vec4(c1 * soft * flick * vA * vF * alpha * 0.8, 1.);
+        gl_FragColor = vec4(c1 * soft * flick * vA * alpha * 0.8, 1.);
       }`,
   });
   const points = new THREE.Points(new THREE.BufferGeometry(), mat);
-  points.frustumCulled = false; points.renderOrder = 3;
+  points.frustumCulled = false;
   group.add(points);
-  // an invisible body just under the points, so hair hides the collar and the chin hides the neck behind it
-  const solid = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide })); solid.renderOrder = 2; solid.visible = false; solid.frustumCulled = false; group.add(solid);
 
   // emitter: glowing disc with tick rings, and a soft cone of light up to the bust
   const ec = document.createElement('canvas'); ec.width = ec.height = 512;
@@ -596,92 +590,38 @@ export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
     r.position.y = height * (0.16 + i * 0.07); r.rotation.x = Math.PI / 2 + (i ? -0.25 : 0.2); group.add(r); return r;
   });
 
-  // The image is a sheet of 8 grey tiles made by tools/bake_bust.py: light, depth, edges and hair for the front;
-  // light, depth, edges and the outline for the back.
-  // It is written as a generator so the work can be done in slices of a few ms between frames: no hitch when the page opens.
-  let job = null;
-  const start = (img, depth, density) => { job = build(img, depth, density); };
-  const work = (ms) => { const t = performance.now(); while (job && performance.now() - t < ms) if (job.next().done) job = null; return !job; };
-  function* build(img, depth, density = 1) {
+  function build(img) {
     const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const cx2 = c.getContext('2d'); cx2.drawImage(img, 0, 0);
-    const { data } = cx2.getImageData(0, 0, c.width, c.height), Wd = c.width / 4, Hd = c.height / 4, s = height / Hd, N = Wd * Hd;
-    const tile = (tx, ty) => { const o = new Float32Array(N); for (let y = 0; y < Hd; y++) for (let x = 0; x < Wd; x++) o[y * Wd + x] = data[((ty * Hd + y) * 4 * Wd + tx * Wd + x) * 4] / 255; return o; };
-    const blur = (a) => { let b = a; for (let k = 0; k < 2; k++) { const o = new Float32Array(N); for (let y = 0; y < Hd; y++) for (let x = 0; x < Wd; x++) { const x0 = Math.max(0, x - 1), x1 = Math.min(Wd - 1, x + 1), y0 = Math.max(0, y - 1) * Wd, y1 = Math.min(Hd - 1, y + 1) * Wd, i = y * Wd; o[i + x] = (b[y0 + x] + b[y1 + x] + b[i + x0] + b[i + x1] + b[i + x] * 2) / 6; } b = o; } return b; };
-    
-    // depth is a separate lossless image: half size, 12 bits (red = high byte, green = low), front above back
-    c.width = depth.naturalWidth; c.height = depth.naturalHeight; cx2.drawImage(depth, 0, 0);
-    const dw = c.width, dh = c.height / 2, dd = cx2.getImageData(0, 0, dw, dh * 2).data, at = (x, y, o) => { const i = ((Math.max(0, Math.min(dh - 1, y)) + o) * dw + Math.max(0, Math.min(dw - 1, x))) * 4; return (dd[i] * 16 + dd[i + 1] / 16) / 4095 * 1.12 - 0.66; };
-    const toZ = (o) => { const a = new Float32Array(N); for (let y = 0; y < Hd; y++) for (let x = 0; x < Wd; x++) { const u = x / 2 - 0.25, v = y / 2 - 0.25, x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0; a[y * Wd + x] = (at(x0, y0, o) * (1 - fx) + at(x0 + 1, y0, o) * fx) * (1 - fy) + (at(x0, y0 + 1, o) * (1 - fx) + at(x0 + 1, y0 + 1, o) * fx) * fy; } return blur(a); }; yield;
-    const mask = tile(3, 1); yield; const hair = tile(3, 0); yield; const detail = tile(2, 2); yield;
-    // the photo at twice the resolution
-    const fine = (px, py) => data[((2 * Hd + Math.min(2 * Hd - 1, py)) * 4 * Wd + Math.min(2 * Wd - 1, px)) * 4] / 255; const zF = toZ(0); yield; const zB = toZ(dh); yield; const zS = blur(blur(blur(zF))); yield;   // zS: smoother still, so 8-bit depth steps never crack the skin
-    const inside = (x, y) => x >= 0 && y >= 0 && x < Wd && y < Hd && mask[y * Wd + x] > 0.5;
-    const pos = [], nor = [], aB = [], aE = [], aR = [], aH = [], aW = [], aS = [];
-    // one strand pattern for everything seen from the side: locks run down the head in loose waves, front and back alike
-    const strand = (zp, yp) => { const w = zp + Math.sin(yp * 0.075 + zp * 0.05) * 5 + Math.sin(yp * 0.031 + zp * 0.11) * 4, lock = 0.5 + 0.5 * Math.sin(w * 0.42), fine = 0.5 + 0.5 * Math.sin(w * 1.9 + Math.sin(yp * 0.12) * 1.4), crest = 0.5 + 0.5 * Math.sin(yp * 0.085 + Math.sin(w * 0.21) * 2.2); return 0.12 + 0.34 * lock * (0.35 + 0.65 * crest) + 0.26 * fine * (0.4 + 0.6 * lock); };
-    for (const [Z, B, E, sg] of [[zF, tile(0, 0), tile(2, 0), 1], [zB, tile(0, 1), tile(2, 1), -1]]) {
-      for (let y = 1; y < Hd - 1; y += step, yield) for (let x = 1; x < Wd - 1; x += step) {
-        if (!inside(x, y)) continue; const i = y * Wd + x;
-        const skin = sg > 0 && hair[i] < 0.5, ZZ = skin ? zS : Z, gx = (ZZ[i + 1] - ZZ[i - 1]) / (2 * s), gy = (ZZ[i + Wd] - ZZ[i - Wd]) / (2 * s), nl = Math.hypot(gx, gy, 1);
-        // face, script and patch: four small, still points per pixel, straight from the photo, and no edge scribble on top
-        const dt = sg > 0 ? detail[i] : 0;
-        if (dt > 0.25) {
-          const mixIn = Math.min(1, dt > 0.6 ? (dt - 0.6) / 0.3 : (dt - 0.25) / 0.2);
-          const K = 2;   // each point sits a little off the grid: a perfect grid draws moire rings against the screen's own pixels
-          for (let q = 0; q < K * K; q++) {
-            const jx = ((q % K) + 0.5 + (Math.random() - 0.5) * 1.1) / K - 0.5, jy = (Math.floor(q / K) + 0.5 + (Math.random() - 0.5) * 1.1) / K - 0.5, b = fine(x * 2 + (jx > 0 ? 1 : 0), y * 2 + (jy > 0 ? 1 : 0));
-            pos.push((x + jx - Wd / 2) * s, (Hd - y - jy) * s, ZZ[i] + Math.max(-2, Math.min(2, gx * jx + gy * jy)) * s); nor.push(-gx / nl, gy / nl, 1 / nl);
-            aB.push(Math.pow(B[i] + (b - B[i]) * mixIn, dt > 0.6 ? 0.74 : 1)); aE.push(E[i] * (dt > 0.6 ? 0.22 : 0.1)); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2.5, nl) * (0.45 + Math.random() * 0.8) * (density < 1 && dt <= 0.6 ? 0.6 : 1)); aS.push(0.72);
-          }
-          continue;
-        }
-        const hr = sg > 0 ? hair[i] : (y < Hd * 0.46 && Z[i] < -0.12 ? 1 : 0), n = nl < 1.25 ? 1 : Math.min(14, Math.ceil(nl)), gl = Math.hypot(gx, gy) || 1, keep = sg > 0 && !hr ? 1 : density;   // steep ground gets more points, evenly spaced down the slope, so skin stays smooth
-        for (let q = 0; q < n; q++) {
-          if (keep < 1 && Math.random() > keep) continue;
-          const along = (q + 0.5) / n - 0.5, wob = skin ? 1.1 : 0, jx = gx / gl * along + (Math.random() - 0.5) * wob, jy = gy / gl * along + (Math.random() - 0.5) * wob, z = ZZ[i] + Math.max(-12, Math.min(12, gx * jx + gy * jy)) * s;
-          // a little of the hair stands off the head, more at the outline: that is what makes it look soft
-          const loose = hr > 0.5 && Math.random() < 0.3 ? Math.pow(Math.random(), 2) * 0.045 : 0, nx = -gx * sg / nl, ny = gy * sg / nl, nz = sg / nl;
-          pos.push((x + jx - Wd / 2) * s + nx * loose, (Hd - y - jy) * s + ny * loose, z + nz * loose); nor.push(nx, ny, nz);
-          const sm = hr > 0.5 ? Math.min(1, Math.max(0, (nl - 1.8) / 2.4)) : 0, lit = sg > 0 && !hr ? Math.pow(B[i], 0.88) : B[i];
-          // cloth and neck: loose, glittering grains
-          if (skin) { aB.push((fine(x * 2, y * 2) + fine(x * 2 + 1, y * 2) + fine(x * 2, y * 2 + 1) + fine(x * 2 + 1, y * 2 + 1)) / 4); aE.push(E[i] * 0.8); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2, nl / n) * (0.7 + Math.random() * 0.6)); aS.push(1); continue; }
-          aB.push((lit + (strand(z / s, Hd - y - jy) - lit) * sm) * (loose ? 0.8 : 1)); aE.push(E[i] * (1 - sm)); aR.push(Math.random()); aH.push(hr > 0.5 ? 0.35 + loose * 20 : 0); aW.push(Math.min(2, nl / n)); aS.push(1);
-        }
+    const { data } = cx2.getImageData(0, 0, c.width, c.height), Wd = c.width, Hd = c.height, s = height / Hd;
+    const pos = [], aB = [], aE = [], aR = [];
+    for (let y = 0; y < Hd; y += step) {
+      let l = -1, r = -1;
+      for (let xx = 0; xx < Wd; xx++) if (data[(y * Wd + xx) * 4 + 3] > 128) { if (l < 0) l = xx; r = xx; }
+      if (l < 0) continue;
+      const mid = (l + r) / 2, hw = Math.max(1, (r - l) / 2);
+      for (let xx = l; xx <= r; xx += step) {
+        const i = (y * Wd + xx) * 4; if (data[i + 3] < 128) continue;
+        // R = brightness, G = depth from a depth model (1 = nearest), B = edges
+        const b = data[i] / 255, dep = data[i + 1] / 255, e = data[i + 2] / 255, u = (xx - mid) / hw;
+        const roll = Math.sqrt(Math.max(0, 1 - u * u));          // silhouette rolls away at the sides
+        const z = (dep - 0.45) * height * 0.2 + roll * hw * 0.22 * s;
+        pos.push((xx - Wd / 2) * s, (Hd - y) * s, z); aB.push(b); aE.push(e); aR.push(Math.random());
       }
     }
-    // the sides: every outline pixel is wrapped with hair or cloth from the front edge round to the back edge
-    const LF = tile(0, 0), LB = tile(0, 1);
-    for (let y = 1; y < Hd - 1; y++, yield) for (let x = 0; x < Wd; x++) {
-      if (!inside(x, y)) continue; const l = !inside(x - 1, y), rt = !inside(x + 1, y), up = !inside(x, y - 1); if (!l && !rt && !up) continue;
-      let nx = 0, ny = 0; for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) if (!inside(x + a, y + b) && y + b < Hd) { nx += a; ny -= b; }
-      const nn = Math.hypot(nx, ny) || 1; nx /= nn; ny /= nn;
-      const ax = Math.round(x - nx), ay = Math.min(Hd - 2, Math.max(1, Math.round(y + ny))), i = y * Wd + x, j = ay * Wd + Math.max(1, Math.min(Wd - 2, ax));
-      const f = zF[j], b = zB[j], len = f - b, isHair = y < Hd * 0.44 && (hair[i] > 0.3 || hair[j] > 0.3 || y < Hd * 0.3), cnt = Math.ceil(len / s * 1.15 * (l || rt ? 1 : 0.8) * density);
-      for (let q = 0; q < cnt; q++) {
-        const t = (q + Math.random()) / cnt, th = (t - 0.5) * Math.PI, out = Math.cos(th) * 1.8, z = b + len * t, jx = Math.random() - 0.5, jy = Math.random() - 0.5;   // 0 = back edge, 1 = front edge
-        const loose = isHair && Math.random() < 0.3 ? Math.pow(Math.random(), 2) * 0.045 : 0, cz = Math.sin(th) * 0.75, cn = Math.hypot(cz, 1), py = Hd - y - jy;
-        pos.push((x + jx - Wd / 2 + nx * out) * s + nx * loose, (py + ny * out) * s + ny * loose, z); nor.push(nx / cn, ny / cn, cz / cn);
-        const st = isHair ? strand(z / s, py) : Math.max(0.3, LF[j] * t + LB[j] * (1 - t));
-        aB.push(st); aE.push(0); aR.push(Math.random()); aH.push(isHair ? 0.35 + loose * 20 : 0); aW.push(1); aS.push(1);
-      }
-    }
-    const set = (g, k, a, n) => g.setAttribute(k, new THREE.Float32BufferAttribute(a, n)), geo = new THREE.BufferGeometry();
-    for (const [k, a, n] of [['position', pos, 3], ['aB', aB, 1], ['aE', aE, 1], ['aR', aR, 1], ['aH', aH, 1], ['aW', aW, 1], ['aS', aS, 1]]) { set(geo, k, a, n); yield; }
-    geo.setAttribute('aN', new THREE.BufferAttribute(Int8Array.from(nor, (v) => Math.round(v * 127)), 3, true)); yield;
-    // the hidden body: both sides on a coarse grid, pulled in slightly
-    const Q = 5, vs = [], ix = [], gw = Math.floor(Wd / Q), gh = Math.floor(Hd / Q);
-    const deep = (Z, x, y, k) => { let v = Z[y * Wd + x]; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) if (inside(x + a, y + b)) { const q = Z[(y + b) * Wd + x + a]; v = k ? Math.max(v, q) : Math.min(v, q); } return v; };   // never pokes through the eyes or folds
-    for (const [Z, k] of [[zF, 0], [zB, 1]]) { const o0 = vs.length / 3; for (let y = 0; y < gh; y++, yield) for (let x = 0; x < gw; x++) { const px = x * Q, py = y * Q; vs.push((px - Wd / 2) * s, (Hd - py) * s, deep(Z, px, py, k) - (k ? -0.03 : 0.03)); if (x < gw - 1 && y < gh - 1 && inside(px - 3, py - 3) && inside(px + Q + 3, py - 3) && inside(px - 3, py + Q + 3) && inside(px + Q + 3, py + Q + 3)) { const v = o0 + y * gw + x; ix.push(v, v + 1, v + gw, v + 1, v + gw + 1, v + gw); } } }
-    set(solid.geometry, 'position', vs, 3); solid.geometry.setIndex(ix);
-    points.geometry.dispose(); points.geometry = geo;   // swapped in only when complete
+    const geo = points.geometry;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('aB', new THREE.Float32BufferAttribute(aB, 1));
+    geo.setAttribute('aE', new THREE.Float32BufferAttribute(aE, 1));
+    geo.setAttribute('aR', new THREE.Float32BufferAttribute(aR, 1));
+    return pos.length / 3;
   }
   function update(dt, t) {
-    uniforms.time.value = t; coneU.time.value = t; solid.visible = uniforms.build.value > 0.98 && uniforms.alpha.value > 0.5;
+    uniforms.time.value = t; coneU.time.value = t;
     uniforms.glitch.value = Math.max(0, uniforms.glitch.value - dt * 1.5);
     rings[0].rotation.z = t * 0.5; rings[1].rotation.z = -t * 0.35;
     disc.rotation.z = t * 0.15;
   }
   function setAlpha(a) { uniforms.alpha.value = a; coneU.alpha.value = a; disc.material.opacity = a; rings.forEach((r) => (r.material.opacity = 0.45 * a)); }
-  return { group, points, uniforms, start, work, update, setAlpha };
+  return { group, points, uniforms, build, update, setAlpha };
 }
