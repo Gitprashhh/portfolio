@@ -545,13 +545,13 @@ export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
         float push = ptrAmt * smoothstep(0.42, 0., dl);
         p.xy += normalize(d + 1e-4) * push * 0.22; p.z += push * 0.18;
         p.xz += aH * sin(time*1.1 + p.y*7. + aR*2.) * vec2(.006, .004);   // the loose hair breathes a little
-        p += (vec3(h1(aR*13.), h1(aR*17.), h1(aR*23.)) - .5) * 0.006 * step(.9, aS) * sin(time*3. + aR*40.);
+        p += (vec3(h1(aR*13.), h1(aR*17.), h1(aR*23.)) - .5) * 0.006 * aS * aS * sin(time*3. + aR*40.);   // every grain drifts; the fine ones on the face less, so the eyes stay clear
         vec4 mv = modelViewMatrix * vec4(p, 1.);
         gl_Position = projectionMatrix * mv;
         // solid, not see-through: a point facing away from you is not drawn (while it assembles, everything is)
         float face = dot(normalize(normalMatrix * aN), normalize(-mv.xyz)); vF = mix(1., smoothstep(0., .12, face) * max(face, .17) * aW, k);   // steep ground holds more points, so each one is dimmer
         if (vF < .01) gl_Position = vec4(2., 2., 2., 1.);
-        gl_PointSize = px * (aS < .9 ? aS * 1.15 : 0.55 + aB*0.5 + aE*0.35) * (5.4 / -mv.z);
+        gl_PointSize = px * aS * (0.55 + aB*0.5 + aE*0.35) * (5.4 / -mv.z);
         vScan = smoothstep(0.035, 0., abs(yN - fract(time*0.32)));
         vB = aB; vE = aE; vA = k;
       }`,
@@ -626,26 +626,26 @@ export function makeHologram({ height = 2, color = 0x5ff6ff, step = 1 } = {}) {
         const skin = sg > 0 && hair[i] < 0.5, ZZ = skin ? zS : Z, gx = (ZZ[i + 1] - ZZ[i - 1]) / (2 * s), gy = (ZZ[i + Wd] - ZZ[i - Wd]) / (2 * s), nl = Math.hypot(gx, gy, 1);
         // face, script and patch: four small, still points per pixel, straight from the photo, and no edge scribble on top
         const dt = sg > 0 ? detail[i] : 0;
-        if (dt > 0.6 || (dt > 0.25 && density === 1)) {
+        if (dt > 0.25) {
           const mixIn = Math.min(1, dt > 0.6 ? (dt - 0.6) / 0.3 : (dt - 0.25) / 0.2);
-          const K = nl > 1.5 ? 3 : 2;   // each point sits a little off the grid: a perfect grid draws moire rings against the screen's own pixels
+          const K = 2;   // each point sits a little off the grid: a perfect grid draws moire rings against the screen's own pixels
           for (let q = 0; q < K * K; q++) {
-            const jx = ((q % K) + 0.5 + (Math.random() - 0.5) * 0.6) / K - 0.5, jy = (Math.floor(q / K) + 0.5 + (Math.random() - 0.5) * 0.6) / K - 0.5, b = fine(x * 2 + (jx > 0 ? 1 : 0), y * 2 + (jy > 0 ? 1 : 0));
+            const jx = ((q % K) + 0.5 + (Math.random() - 0.5) * 1.1) / K - 0.5, jy = (Math.floor(q / K) + 0.5 + (Math.random() - 0.5) * 1.1) / K - 0.5, b = fine(x * 2 + (jx > 0 ? 1 : 0), y * 2 + (jy > 0 ? 1 : 0));
             pos.push((x + jx - Wd / 2) * s, (Hd - y - jy) * s, ZZ[i] + Math.max(-2, Math.min(2, gx * jx + gy * jy)) * s); nor.push(-gx / nl, gy / nl, 1 / nl);
-            aB.push(B[i] + (b - B[i]) * mixIn); aE.push(E[i] * (1 - mixIn) * 0.5); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2.5, nl) * 3.2 / (K * K)); aS.push(0.6);
+            aB.push(Math.pow(B[i] + (b - B[i]) * mixIn, dt > 0.6 ? 0.74 : 1)); aE.push(E[i] * (dt > 0.6 ? 0.22 : 0.1)); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2.5, nl) * (0.45 + Math.random() * 0.8) * (density < 1 && dt <= 0.6 ? 0.6 : 1)); aS.push(0.72);
           }
           continue;
         }
         const hr = sg > 0 ? hair[i] : (y < Hd * 0.46 && Z[i] < -0.12 ? 1 : 0), n = nl < 1.25 ? 1 : Math.min(14, Math.ceil(nl)), gl = Math.hypot(gx, gy) || 1, keep = sg > 0 && !hr ? 1 : density;   // steep ground gets more points, evenly spaced down the slope, so skin stays smooth
         for (let q = 0; q < n; q++) {
           if (keep < 1 && Math.random() > keep) continue;
-          const along = (q + 0.5) / n - 0.5, wob = skin ? 0.5 : 0, jx = gx / gl * along + (Math.random() - 0.5) * wob, jy = gy / gl * along + (Math.random() - 0.5) * wob, z = ZZ[i] + Math.max(-12, Math.min(12, gx * jx + gy * jy)) * s;
+          const along = (q + 0.5) / n - 0.5, wob = skin ? 1.1 : 0, jx = gx / gl * along + (Math.random() - 0.5) * wob, jy = gy / gl * along + (Math.random() - 0.5) * wob, z = ZZ[i] + Math.max(-12, Math.min(12, gx * jx + gy * jy)) * s;
           // a little of the hair stands off the head, more at the outline: that is what makes it look soft
           const loose = hr > 0.5 && Math.random() < 0.3 ? Math.pow(Math.random(), 2) * 0.045 : 0, nx = -gx * sg / nl, ny = gy * sg / nl, nz = sg / nl;
           pos.push((x + jx - Wd / 2) * s + nx * loose, (Hd - y - jy) * s + ny * loose, z + nz * loose); nor.push(nx, ny, nz);
           const sm = hr > 0.5 ? Math.min(1, Math.max(0, (nl - 1.8) / 2.4)) : 0, lit = sg > 0 && !hr ? Math.pow(B[i], 0.88) : B[i];
-          // cloth and neck: sharp photo light on still, even points. Only hair keeps its loose grain
-          if (skin) { aB.push((fine(x * 2, y * 2) + fine(x * 2 + 1, y * 2) + fine(x * 2, y * 2 + 1) + fine(x * 2 + 1, y * 2 + 1)) / 4); aE.push(E[i] * 0.12); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2, nl / n) * (density < 1 ? 0.8 : 1.25)); aS.push(0.88); continue; }
+          // cloth and neck: loose, glittering grains
+          if (skin) { aB.push((fine(x * 2, y * 2) + fine(x * 2 + 1, y * 2) + fine(x * 2, y * 2 + 1) + fine(x * 2 + 1, y * 2 + 1)) / 4); aE.push(E[i] * 0.8); aR.push(Math.random()); aH.push(0); aW.push(Math.min(2, nl / n) * (0.7 + Math.random() * 0.6)); aS.push(1); continue; }
           aB.push((lit + (strand(z / s, Hd - y - jy) - lit) * sm) * (loose ? 0.8 : 1)); aE.push(E[i] * (1 - sm)); aR.push(Math.random()); aH.push(hr > 0.5 ? 0.35 + loose * 20 : 0); aW.push(Math.min(2, nl / n)); aS.push(1);
         }
       }
