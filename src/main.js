@@ -228,6 +228,7 @@ function dotText(t, size, kind, weight, color) {
 }
 function text(t, x, y, { size = 26, kind = 'mono', color = CYAN, align = 'left', glow = 14, alpha = 1, weight = 700, base = 'alphabetic', dots = false, halo = 0, fit = 0 } = {}) {
   if (fit) { font(size, kind, weight); const w0 = ctx.measureText(t).width; if (w0 > fit) { size *= fit / w0; font(size, kind, weight);
+    for (let i = 0; i < 8 && ctx.measureText(t).width > fit; i++) { size *= 0.96; font(size, kind, weight); }   // whole-pixel sizes can land one step too wide
     // the pixel font stops shrinking at its smallest size; past that, cut the words instead of spilling over
     if (ctx.measureText(t).width > fit * 1.02) { while (t.length > 2 && ctx.measureText(t + '…').width > fit) t = t.slice(0, -1); t = t.trimEnd() + '…'; } } }
   if (dots && base === 'alphabetic') {
@@ -250,6 +251,7 @@ function wrap(t, x, y, maxW, lh, opts) {
   for (const w of words) { const test = line ? line + ' ' + w : w; if (ctx.measureText(test).width > maxW && line) { text(line, x, yy, opts); line = w; yy += lh; } else line = test; }
   if (line) text(line, x, yy, opts); return yy + lh;
 }
+function lines(t, maxW, opts) { font(opts.size || 26, opts.kind, opts.weight); let n = 1, line = ''; for (const w of t.split(' ')) { const test = line ? line + ' ' + w : w; if (ctx.measureText(test).width > maxW && line) { n++; line = w; } else line = test; } return n; }
 function region(x, y, w, h, onClick, label = '') { regions.push({ x, y, w, h, onClick, label }); }
 function hoverIn(x, y, w, h) { return pointer.px > x && pointer.px < x + w && pointer.py > y && pointer.py < y + h; }
 function link(label, x, y, onClick, opts = {}) {
@@ -583,7 +585,7 @@ sections.work = (() => {
     fragmentShader: `uniform sampler2D a,b; uniform float k; uniform vec3 acc; varying vec2 vUv;
       vec3 soft(sampler2D t, vec2 u){ vec3 s=vec3(0.); for(int i=0;i<6;i++){ float r=float(i)*1.047; s+=textureLod(t,u+vec2(cos(r),sin(r))*.07,7.).rgb; } return s/6.; }
       void main(){ vec3 c=mix(soft(a,vUv),soft(b,vUv),k); float l=dot(c,vec3(.3,.59,.11));
-        c=c*.45+acc*(.10+l*.35); float f=smoothstep(.5,.0,length(vUv-.5)); gl_FragColor=vec4(c*f*f*.55,1.); }`,
+        c=c*.45+acc*(.10+l*.35); float f=smoothstep(.5,.0,length(vUv-.5)); gl_FragColor=vec4(c*f*f*.34,1.); }`,
   }));
   spill.position.set(0, 0.4, -9); scene.add(spill);
   const strip = O.makeStrip(PROJECTS.map((p) => ({ tex: p.poster, aspect: p.aspect })), { R: 6, h: 1.5 });
@@ -600,6 +602,24 @@ sections.work = (() => {
   const setIdx = (i) => {
     const n = Math.max(0, Math.min(PROJECTS.length - 1, i)); if (n === idx) return;
     idx = n; titleT = 0; const u = spill.material.uniforms; u.a.value = u.b.value; u.b.value = PROJECTS[n].poster; u.k.value = 0;
+  };
+
+  // phone layout: words and buttons take what they need from the bottom up, the film fills everything above.
+  // Spare height goes to the project's description, so no gap opens up and nothing can collide.
+  const BAND = 2.23, BRIEF = { size: 19, color: '#cfe6f0' };
+  const phone = () => {
+    const u = CSSPX, p = PROJECTS[idx], cw = W * 0.88, railY = barTop() - 20 * u, by = railY - 74 * u, my = by - 20 * u, head = (p.portrait ? 76 : 66) * u;
+    const need = p.portrait ? W * 1.15 : W * 0.735, most = p.portrait ? W * 1.53 : W * 0.75;
+    // gaps follow the real letter heights, so bigger text (tablets) gets bigger gaps
+    font(92, 'bs'); const m = ctx.measureText(p.title), tg = Math.max(44 * u, m.actualBoundingBoxAscent * Math.min(1, cw / m.width) + 16 * u);
+    font(20); const ca = ctx.measureText('H').actualBoundingBoxAscent, lh = Math.max(20 * u, ca * 1.6), cg = Math.max(24 * u, ca + 14 * u);
+    let brief = '', n = 0, titleY, iy, room;
+    for (const t of [p.brief, p.brief.split(/[.:] /)[0].replace(/\.?$/, '.'), '']) {
+      brief = t; n = t ? lines(t, cw, BRIEF) : 0; titleY = my - lh - 6 * u - cg - (n ? n * lh + 12 * u : 0); iy = titleY - tg; room = iy - 20 * u - head;
+      if (room >= need) break;
+    }
+    const band = Math.min(room, most);
+    return { railY, by, my, brief, lh, cg, n, titleY, iy, top: iy - 20 * u, y: (head + room / 2) / H, D: BAND * H / (2 * Math.tan(THREE.MathUtils.degToRad(26)) * band) };
   };
 
   return {
@@ -637,10 +657,10 @@ sections.work = (() => {
       playAll(near);
       titleT = Math.min(1, titleT + dt * 2.6);
       // the camera distance suits the project's shape, so tall videos are as big as wide ones on a phone
-      const tan = Math.tan(THREE.MathUtils.degToRad(26)), tall = PROJECTS[idx].portrait;
-      const want = PORTRAIT ? (tall ? 1.71 / ((H / W < 1.95 ? 0.31 : 0.37) * 2 * tan) : 2.67 / (0.84 * 2 * tan * W / H)) : Math.max(3.55, 2.67 / (0.62 * 2 * tan * W / H));
+      const tan = Math.tan(THREE.MathUtils.degToRad(26)), ph = PORTRAIT ? phone() : null;
+      const want = PORTRAIT ? ph.D : Math.max(3.55, 2.67 / (0.62 * 2 * tan * W / H));
       D = D ? lerp(D, want, 1 - Math.exp(-dt * 5)) : want;
-      const vis = 2 * tan * D, e = ease(tin), x = ease(tout); stripY = PORTRAIT ? (H / W < 1.95 ? 0.32 : 0.365) : 0.4;
+      const vis = 2 * tan * D, e = ease(tin), x = ease(tout); stripY = PORTRAIT ? (stripY && tin > 0.6 ? lerp(stripY, ph.y, 1 - Math.exp(-dt * 5)) : ph.y) : 0.4;
       holder.position.set(0, (0.5 - stripY) * vis + x * 1.6, -D + (1 - e) * Math.min(2.6, D * 0.6) - x * 1.5);
       holder.rotation.y = (1 - e) * 0.6; holder.scale.setScalar(lerp(0.55, 1, e));
       camera.rotation.x = -x * 0.2;
@@ -651,7 +671,7 @@ sections.work = (() => {
     drawUI(a) {
       const p = PROJECTS[idx], t = ease(titleT), n = PROJECTS.length, c = '#' + acc.getHexString();
       const L = W * (PORTRAIT ? 0.06 : 0.05), R = W - L;
-      ctx.save(); ctx.globalAlpha = a; shade(H, H * (PORTRAIT ? 0.5 : 0.58), 0.92); shade(0, H * 0.14, 0.7);
+      ctx.save(); ctx.globalAlpha = a; const ph = PORTRAIT ? phone() : null; shade(H, PORTRAIT ? ph.top - 24 * CSSPX : H * 0.58, 0.95); shade(0, H * 0.14, 0.7);
       // everything is stacked upwards from the bottom bar, so nothing can collide with it
       const railY = barTop() - (PORTRAIT ? 20 * CSSPX : 34 * S), seg = (R - L) / n;
       PROJECTS.forEach((q, i) => {
@@ -665,14 +685,13 @@ sections.work = (() => {
       const hint = MOBILE ? '⟵  SWIPE TO BROWSE  ⟶' : '⟵  DRAG, SCROLL OR ARROW KEYS  ⟶';
       const blink = coach ? 0.65 + 0.35 * Math.sin(time * 4) : 0;
       if (PORTRAIT) {
-        const bh = 52 * CSSPX, by = railY - 22 * CSSPX - bh;
-        button('▶  WATCH THIS PROJECT', L, by, R - L, bh, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
-        const my = by - 20 * CSSPX;
-        text(meta, L, my, { size: 18, color: DIM, alpha: t, fit: R - L });
-        text(p.cat, L, my - 22 * CSSPX, { size: 20, color: '#f2fbff', alpha: t, fit: R - L });
-        text(p.title, L, my - 50 * CSSPX + (1 - t) * 14 * S, { size: 92, kind: 'bs', color: '#f2fbff', alpha: t, fit: R - L });
-        const iy = my - 94 * CSSPX;
-        text(count, L, iy, { size: 18, color: c });
+        const { by, my, iy, brief } = ph, u = CSSPX;
+        button('▶  WATCH THIS PROJECT', L, by, R - L, 52 * u, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
+        text(meta, L, my, { size: 18, color: '#9fd4ea', alpha: t, fit: R - L });
+        if (brief) wrap(brief, L, my - ph.n * ph.lh - 6 * u, R - L, ph.lh, { ...BRIEF, alpha: t });
+        text(p.cat, L, ph.titleY + ph.cg, { size: 20, color: '#f2fbff', alpha: t, fit: R - L });
+        text(p.title, L, ph.titleY + (1 - t) * 14 * S, { size: 92, kind: 'bs', color: '#f2fbff', alpha: t, fit: R - L });
+        text(count, L, iy, { size: 18, color: '#f2fbff' });
         if (coach) text(hint, R, iy, { size: 18, align: 'right', color: AMBER, alpha: blink, fit: W * 0.6 });
       } else {
         const my = railY - 44 * S, ty = my - 46 * S;
@@ -877,14 +896,17 @@ sections.about = (() => {
   const glow = new THREE.PointLight(0x5ff6ff, 4, 4, 1.6); glow.position.set(0, -0.6, 0.6); scene.add(glow);
   let built = false, t0 = 0, drag = null, spin = 0, spinV = 0, anchor = null;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(), hit = new THREE.Vector3(), tmpV = new THREE.Vector3();
-  // phone layout: the bust fills the band from just under the header down to where the text starts
-  const PH = { scale: 1, base: 0.3, textY: 0.53 };
+  // phone layout: measured from the bottom bar up (services, bio, name, hint); the bust gets everything that is left
+  const BIO = "I'm a SaaS motion designer who builds with code and 3D, mostly for brands in health and safety. Every frame here is my own work.", BIO_S = 'SaaS motion designer. I build with code and 3D, mostly for health and safety brands.';
+  const PH = { scale: 1, base: 0.3, bio: BIO };
   const solvePH = () => {
-    const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 8, toY = (f) => 0.2 + (0.5 - f) * 2 * halfH;
-    PH.textY = H / W > 2 ? 0.56 : 0.5;                              // tall phones get more room up top
-    const top = 72 * CSSPX / H, bottom = PH.textY - 0.075;                       // leave a line for the hint
-    PH.scale = Math.min((toY(top) - toY(bottom)) / 2.05, (halfH * 2 * W / H) * 0.78 / 1.8);  // never wider than ~78% of the screen
-    PH.base = toY(bottom) + 0.08;
+    const u = CSSPX, cw = W * 0.88, short = H / u < 720, head = 70 * u; PH.bio = short ? BIO_S : BIO; PH.grid = short;
+    font(120, 'bs'); const m = ctx.measureText('PRASHANT SAWALE'), nameH = m.actualBoundingBoxAscent * Math.min(1, cw / m.width), n = lines(PH.bio, cw, { size: 22 });
+    const place = (rh) => { PH.rh = rh; PH.y1 = barTop() - 10 * u - (short ? 2 : 4) * rh; PH.bioY = PH.y1 - (n * 20 - 6) * u; PH.nameY = PH.bioY - 28 * u; PH.hintY = PH.nameY - nameH - 16 * u; return PH.hintY - 18 * u - head; };
+    const most = W * 1.08, lo = (short ? 48 : 46) * u, room0 = place(lo); if (room0 > most) place(Math.min(60 * u, lo + (room0 - most) / 4));
+    const wpp = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 8 / H, room = PH.hintY - 18 * u - head, size = Math.min(room, most);
+    PH.scale = size * wpp / 2.3;
+    PH.base = (H / 2 - (head + (room + size) / 2)) * wpp + 0.2 * PH.scale;
   };
   const rescan = () => { t0 = time - 0.2; holo.uniforms.glitch.value = 1; };
   return {
@@ -920,24 +942,28 @@ sections.about = (() => {
     drawUI(a) {
       ctx.save(); ctx.globalAlpha = a;
       const x = W * (PORTRAIT ? 0.06 : 0.05), cw = PORTRAIT ? W * 0.88 : W * 0.46, u = PORTRAIT ? CSSPX : S;
-      let y = PORTRAIT ? PH.textY * H : H * 0.185;
-      if (PORTRAIT) { text('PRASHANT SAWALE', x, y, { size: 120, kind: 'bs', color: GREEN, fit: cw }); y += 24 * u; }
+      if (PORTRAIT) solvePH(); let y = PORTRAIT ? PH.nameY : H * 0.185;
+      if (PORTRAIT) { text('PRASHANT SAWALE', x, y, { size: 120, kind: 'bs', color: GREEN, fit: cw }); y = PH.bioY; }
       else {
         text('C:\\> whoami', x, y, { size: 22, color: DIM }); y += 112 * S;
         text('PRASHANT', x, y, { size: 136, kind: 'bs', color: GREEN }); y += 104 * S;
         text('SAWALE', x, y, { size: 136, kind: 'bs', color: GREEN }); y += 54 * S;
       }
-      y = wrap(H / CSSPX < 720 && PORTRAIT ? "SaaS motion designer. I build with code and 3D, mostly for health and safety brands." : "I'm a SaaS motion designer who builds with code and 3D, mostly for brands in health and safety. Every frame here is my own work.", x, y, cw, PORTRAIT ? 20 * u : 34 * S, { size: 22, color: '#d8ffe4' });
+      y = wrap(PORTRAIT ? PH.bio : BIO, x, y, cw, PORTRAIT ? 20 * u : 34 * S, { size: 22, color: '#d8ffe4' });
       // what I do; every line opens a real piece of it
-      const y1 = y + (PORTRAIT ? -8 * u : 0), rh = PORTRAIT ? Math.min(46 * u, (barTop() - 6 * u - y1) / SERVICES.length) : 60 * S;
+      const y1 = PORTRAIT ? PH.y1 : y, rh = PORTRAIT ? PH.rh : 60 * S;
       SERVICES.forEach(([name, eg, pi], i) => {
+        if (PORTRAIT && PH.grid) {   // short screens: two by two, so the hologram keeps its size
+          const g = 8 * u, w = (cw - g) / 2; ctx.save(); ctx.globalAlpha *= ease(clamp01((time - t0 - 0.3 - i * 0.12) / 0.5));
+          button(name, x + (i % 2) * (w + g), y1 + (i >> 1) * rh + 2 * u, w, rh - 7 * u, () => openProject(pi), { color: GREEN, size: 22, id: 'service:' + i }); ctx.restore(); return;
+        }
         const ry = y1 + i * rh, hv = hot(x, ry, cw, rh), kk = ease(clamp01((time - t0 - 0.3 - i * 0.12) / 0.5));
         ctx.save(); ctx.globalAlpha *= kk;
         if (hv) { ctx.fillStyle = 'rgba(109,255,156,.16)'; ctx.fillRect(x, ry, cw, rh); }
         ctx.fillStyle = 'rgba(109,255,156,.35)'; ctx.fillRect(Math.round(x), Math.round(ry), Math.round(cw), 1);
         const ty = ry + rh * 0.64, sl = (hv ? 14 : 0) * S;
         const nw = text(name, x + sl, ty, { size: PORTRAIT ? 22 : 28, color: hv ? '#fff' : GREEN, fit: cw * 0.56 });
-        text(eg + '  ▸', x + cw - 4 * S, ty, { size: 19, align: 'right', color: hv ? '#fff' : DIM, fit: cw - nw - 30 * S });
+        text(eg + '  ▸', x + cw - 4 * S, ty, { size: 19, align: 'right', color: hv ? '#fff' : PORTRAIT ? '#b6dccb' : DIM, fit: cw - nw - 30 * S });
         ctx.restore(); region(x, ry, cw, rh, () => openProject(pi), 'service:' + i);
       });
       // ID tags hanging off the hologram, typed in as it finishes building
@@ -952,7 +978,7 @@ sections.about = (() => {
         tags.forEach((t2, i) => { const n = Math.floor(clamp01(k * 1.4 - i * 0.12) * t2.length); text(t2.slice(0, n), lx + 50 * S, ly + 6 * S + i * 26 * S, { size: 15, color: i === 3 ? AMBER : '#9ffbff', alpha: k }); });
       }
       const hint = PORTRAIT ? 'drag to turn · tap to re-scan' : (MOBILE ? 'swipe to turn me  ·  tap to re-scan' : 'drag to turn me  ·  click to re-scan');
-      text(hint, PORTRAIT ? W / 2 : W * 0.74, PORTRAIT ? (PH.textY - 0.052) * H : barTop() - 6 * S, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
+      text(hint, PORTRAIT ? W / 2 : W * 0.74, PORTRAIT ? PH.hintY : barTop() - 6 * S, { size: 16, color: 'rgba(95,246,255,.75)', align: 'center', fit: W * 0.9 });
       ctx.restore();
     },
     onDown() { drag = { x: pointer.px, s: spin, last: pointer.px, moved: 0 }; },
@@ -1200,7 +1226,7 @@ function drawBar(a) {
   // "what's next": the written instruction and the button for it, in one
   const nx = nextNames[cur]; if (!nx || trans || swap || menuOpen || (cur === 'hero' && !PORTRAIT && sections.hero.open)) return;
   const last = cur === 'work' && sections.work.atEnd(), browse = cur === 'work' && !last && !MOBILE;
-  const label = MOBILE ? (last ? "THAT'S ALL! SWIPE UP: " : 'SWIPE UP: ') + nx : (browse ? 'SKIP TO ' : 'SCROLL: ') + nx, col = last ? AMBER : CYAN;
+  const label = MOBILE ? (last ? "SWIPE UP: " : 'SWIPE UP: ') + nx : (browse ? 'SKIP TO ' : 'SCROLL: ') + nx, col = last ? AMBER : CYAN;
   const cw = PORTRAIT ? R - L - sw - g : 380 * S, x = PORTRAIT ? L : W / 2 - cw / 2, hv = hot(x, y, cw, bh), bob = Math.sin(time * 4) * 2.5 * S;
   ctx.save(); ctx.globalAlpha = a; plate(x, y, cw, bh, 12 * S);
   ctx.fillStyle = hv ? 'rgba(166,235,255,.2)' : last ? 'rgba(255,179,71,.18)' : 'rgba(2,8,13,.82)'; ctx.fill(); ctx.strokeStyle = hv ? '#fff' : col; ctx.lineWidth = Math.max(1, (last ? 2.5 : 1.5) * S); ctx.stroke();
@@ -1340,7 +1366,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { audioLevel, audioStats, renderer, quality: () => QUALITY, raw: () => regions, go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { audioLevel, audioStats, renderer, quality: () => QUALITY, raw: () => regions, ui: () => [W, H], go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
