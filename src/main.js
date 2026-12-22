@@ -184,6 +184,7 @@ function image(src) { total++; const t = texLoader.load(src, tick, undefined, ti
 const heroVid = video('hero', 'media/hero_reel.mp4');
 PROJECTS.forEach((p) => { video(p.id, `media/${p.id}.mp4`, true); p.poster = image(`media/${p.id}.jpg`); p.aspect = p.portrait ? 9 / 16 : 16 / 9; });
 const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_3d.webp';
+const meDepth = new Image(); total++; meDepth.onload = tick; meDepth.src = 'media/me_3d_depth.png';
 total++; Promise.all([document.fonts.load('40px VT')]).then(() => { tick(); dotCache.clear(); }, tick);
 function playAll(list) { list.forEach((v) => v.paused && v.play().catch(() => {})); }
 
@@ -933,7 +934,7 @@ sections.about = (() => {
     // builds the figure a few ms at a time, from the moment the photo has loaded
     prep(ms) {
       if (built) return true;
-      if (!started) { if (!meImg.complete || !meImg.naturalWidth) return false; holo.start(meImg, MOBILE ? 0.55 : 1); started = true; }
+      if (!started) { if (!meImg.complete || !meImg.naturalWidth || !meDepth.complete || !meDepth.naturalWidth) return false; holo.start(meImg, meDepth, MOBILE ? 0.55 : 1); started = true; }
       return (built = holo.work(ms));
     },
     enter() { t0 = time + 0.35; holo.uniforms.build.value = 0; spin = 0; spinV = 0; idle = 9; show = 0; lastTurn = 0; },

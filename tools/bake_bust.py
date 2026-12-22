@@ -1,6 +1,7 @@
 """Turns the front photo + depth map into a full bust: front, back and hair, packed in one small grey image.
 Tiles (360x414 each):  front light | front z | front edges | front hair
                        back light  | back z  | back edges  | silhouette
+Below them: the front light again at 720x828, and a map of where that fine version is used.
 Usage: python tools/bake_bust.py <me_holo.png> <photo.png> <out.webp> [preview.png]"""
 import sys, numpy as np, cv2
 from scipy import ndimage as nd
@@ -27,13 +28,18 @@ v, f, (oy, ox) = best; print('photo match %.3f at scale %.3f offset %d,%d' % (v,
 col = cv2.resize(ph, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)[oy:oy + H, ox:ox + W].astype(np.float32)
 NECK = 186
 hair = mask & (col.max(2) < 95) & (col[..., 2] - col[..., 0] < 32) & (yy < NECK + 4)
+# the face is never hair: dark brows, eyes and the ear fooled the colour test
+face = ((xx - 173) / 47) ** 2 + ((yy - 111) / 63) ** 2; ear = ((xx - 127) / 7) ** 2 + ((yy - 143) / 13) ** 2
+hair &= ~(((face < 1) & (yy >= 82)) | (ear < 1) | ((yy > 148) & (xx > 136) & (xx < 212)))
 hair &= ~((yy > 172) & (np.abs(xx - 172) < 45))
 hair = nd.binary_opening(hair, iterations=1); hair = nd.binary_closing(hair, iterations=3) & mask
-lab, n = nd.label(hair); hair = np.isin(lab, 1 + np.where(nd.sum(hair, lab, range(1, n + 1)) > 250)[0])
+lab, n = nd.label(hair); hair &= ~(((face < 1) & (yy >= 82)) | (ear < 1) | ((yy > 148) & (xx > 136) & (xx < 212))); lab, n = nd.label(hair); hair = np.isin(lab, 1 + np.where(nd.sum(hair, lab, range(1, n + 1)) > 250)[0])
+hair |= mask & (yy < 166) & (face >= 1.02) & (ear >= 1) & ~((yy > 148) & (xx > 136) & (xx < 212))   # shiny hair is still hair: all of the head that is not face
 hairS = cv2.GaussianBlur(hair.astype(np.float32), (0, 0), 1.6)
 
 # FRONT depth: untouched inside, the outermost pixels (where the map falls onto the wall) are grown back from inside
 dep = fill(G, dist > 5) / 255; dep = np.where(dist > 9, G / 255, cv2.GaussianBlur(dep, (0, 0), 2))
+fw = cv2.GaussianBlur((face < 1).astype(np.float32), (0, 0), 3); dep = dep * (1 - fw) + cv2.GaussianBlur(dep, (0, 0), 2.6) * fw   # the depth map has hard steps on the cheeks and nose
 l = np.array([np.argmax(r) if r.any() else W / 2 for r in mask]); rr = np.array([W - np.argmax(r[::-1]) if r.any() else W / 2 for r in mask])
 mid = nd.gaussian_filter1d((l + rr) / 2, 3)[:, None]; hw = np.maximum(1, nd.gaussian_filter1d((rr - l) / 2, 3))[:, None]
 roll = np.sqrt(np.clip(1 - ((xx - mid) / hw) ** 2, 0, 1))
@@ -130,6 +136,20 @@ B = np.where(over, B, B + np.clip(1 - dist / 22, 0, 1) * np.clip(0.46 - B, 0, 1)
 enc = lambda z: (np.clip((z - Z0) / (Z1 - Z0), 0, 1) * 255)
 grow = lambda im: np.where(mask, im, fill(im, mask))                                   # no hard edges for the compressor to smear
 tiles = [[L, grow(enc(zf)), E, hairS * 255], [B * 255, grow(enc(zb)), eb * 255, np.where(mask, 255, 0)]]
-sheet = np.vstack([np.hstack([t.astype(np.float32) for t in r]) for r in tiles]); cv2.imwrite(sys.argv[3], np.clip(sheet, 0, 255).astype(np.uint8), [cv2.IMWRITE_WEBP_QUALITY, 82])
+sheet = np.vstack([np.hstack([t.astype(np.float32) for t in r]) for r in tiles])
+# FINE DETAIL: the same front at twice the resolution, straight from the photo, for the face, the script and the patch
+g2 = cv2.resize(g, None, fx=f * 2, fy=f * 2, interpolation=cv2.INTER_AREA)[oy * 2:(oy + H) * 2, ox * 2:(ox + W) * 2].astype(np.float32)
+L2 = cv2.resize(L.astype(np.float32), (W * 2, H * 2), interpolation=cv2.INTER_CUBIC); F = cv2.GaussianBlur(L2, (0, 0), 5) + 1.45 * (g2 - cv2.GaussianBlur(g2, (0, 0), 5)) + 0.5 * (g2 - cv2.GaussianBlur(g2, (0, 0), 1.2))
+soft = lambda q, w: np.clip((1 - q) / w, 0, 1); box = lambda x0, y0, x1, y1: np.clip(np.minimum(np.minimum(xx - x0, x1 - xx), np.minimum(yy - y0, y1 - yy)) / 4, 0, 1)
+fine = soft(face, 0.22) * (1 - hairS) ; chest = np.maximum(box(80, 294, 156, 382), box(214, 276, 308, 382)); letters = cv2.dilate((L > 165).astype(np.uint8), np.ones((3, 3), np.uint8)); letters = nd.binary_closing(letters, iterations=2)
+detail = np.maximum(fine, np.clip(cv2.GaussianBlur(letters.astype(np.float32), (0, 0), 1.2) * 1.3, 0, 1) * chest * 0.5)
+m2 = cv2.resize((fine > 0.5).astype(np.uint8), (W * 2, H * 2), interpolation=cv2.INTER_NEAREST) > 0; lo, hi = np.percentile(F[m2], (2, 98)); Ff = np.clip((F - lo) / (hi - lo), 0, 1) * 235 + 6
+w2 = cv2.resize(fine.astype(np.float32), (W * 2, H * 2)); F = F * (1 - w2) + Ff * w2
+extra = np.zeros((H * 2, W * 4), np.float32); extra[:, :W * 2] = F; extra[:H, W * 2:W * 3] = detail * 255; sheet = np.vstack([sheet, extra])
+cv2.imwrite(sys.argv[3], np.clip(sheet, 0, 255).astype(np.uint8), [cv2.IMWRITE_WEBP_QUALITY, 82])
+# depth on its own, half size, 12 bits, lossless: any compression step in it shows up as rings on the skin
+z2 = np.vstack([cv2.resize(cv2.GaussianBlur(np.where(mask, z, fill(z, mask)).astype(np.float32), (0, 0), 0.8), (W // 2, H // 2), interpolation=cv2.INTER_AREA) for z in (zf, zb)])
+q = np.round((z2 - Z0) / (Z1 - Z0) * 4095).clip(0, 4095).astype(int); rgb = np.zeros(q.shape + (3,), np.uint8); rgb[..., 2] = q >> 4; rgb[..., 1] = (q & 15) * 16
+cv2.imwrite(sys.argv[3].replace('.webp', '_depth.png'), rgb, [cv2.IMWRITE_PNG_COMPRESSION, 9])
 if len(sys.argv) > 4: cv2.imwrite(sys.argv[4], np.clip(sheet, 0, 255).astype(np.uint8))
 print('zf %.2f..%.2f  zb %.2f..%.2f' % (zf[mask].min(), zf[mask].max(), zb[mask].min(), zb[mask].max()))
