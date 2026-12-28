@@ -2,6 +2,16 @@
 // Facts come from the project notes. An empty client hides the CLIENT line.
 export const PROJECTS = [
   {
+    id: 'chitra', short: 'Chitra App', accent: '#ff6a32', title: 'Chitra', cat: 'Film-grade colour app for Android', client: 'My own app', year: '2026', portrait: true, cta: 'TRY THE APP LIVE',
+    brief: 'A darkroom for your phone: real film looks, grain and glow for photos and video, all on one dial. Private by design, it has no internet permission.',
+    role: 'Idea, design, engine, launch film', tools: 'Kotlin · GPU shaders',
+    app: {
+      page: 'https://github.com/Gitprashhh/chitra', releases: 'https://api.github.com/repos/Gitprashhh/chitra/releases?per_page=5',
+      apk: 'https://github.com/Gitprashhh/chitra/releases/download/v1.4-beta/Chitra-1.4-beta.apk', version: '1.4 BETA', mb: 170,   // used until GitHub answers with a newer one
+      qr: ['11111110010011101001001111111', '10000010001110111101001000001', '10111010111011101010001011101', '10111010011101110011101011101', '10111010001000110001001011101', '10000010010001010001101000001', '11111110101010101010101111111', '00000000111011100101000000000', '11101111101100100101111000100', '10010000001100101100101001001', '00100011010001001010011010111', '10111000100100011110100110010', '00111010100010000100111001011', '11100000000111001111111001001', '10001110011110100110001011011', '11110101100011110110111001010', '00010110100100111101101101011', '00010100001100101000011001101', '10001111110001001010010110011', '01101101001100010101111111010', '10011111000010011101111110000', '00000000101111001001100010111', '11111110101110100011101011011', '10000010101011100100100011010', '10111010110100101100111110011', '10111010011100101000100110111', '10111010111001000011000111001', '10000010110100001101110010010', '11111110100010011111110110011'],   // the page above, made by tools/bake_chitra.py
+    },
+  },
+  {
     id: 'pan', short: 'Pan-India', accent: '#5cc4ff', title: 'Pan-India Deliveries', cat: 'Photoreal 3D Earth · Data viz', client: 'Think Health', year: '2026',
     brief: 'A year of deliveries flown across a photoreal 3D Earth. The camera dives state by state, landmarks rise out of the map and counters tally shipments and products straight from the sales sheet.',
     role: 'Concept, 3D, motion, data pipeline', tools: 'WebGL · data visualisation',

@@ -6,6 +6,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import * as O from './objects.js';
 import * as M from './machines.js';
 import { PROJECTS } from './data.js';
+import { makeDarkroom, drawDial } from './darkroom.js';
 import { SFX, unlock, isMuted, setMuted, setScene, wake, stats as audioStats, level as audioLevel } from './audio.js';
 
 const CYAN = '#a6ebff', GREEN = '#6dff9c', DIM = 'rgba(166,235,255,.78)';
@@ -187,7 +188,7 @@ const meImg = new Image(); total++; meImg.onload = tick; meImg.src = 'media/me_h
 total++; Promise.all([document.fonts.load('40px VT')]).then(() => { tick(); dotCache.clear(); }, tick);
 function playAll(list) { list.forEach((v) => v.paused && v.play().catch(() => {})); }
 
-document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.title} — ${p.cat}. ${p.brief}</li>`).join('');
+document.getElementById('a11y-work').innerHTML = PROJECTS.map((p) => `<li>${p.title} — ${p.cat}. ${p.brief}${p.app ? ` <a href="${p.app.page}" tabindex="-1">Download ${p.title}</a>` : ''}</li>`).join('');
 
 // ------------------------------------------------------------------ UI helpers
 let regions = [];
@@ -570,6 +571,7 @@ sections.hero = (() => {
 })();
 
 // ---------------- WORK: a film strip you browse, in a room lit by the project on screen
+const dark = makeDarkroom({ renderer, reduced: REDUCED, tick: () => { SFX.tick(); if (pointer.touch && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(4); } });
 sections.work = (() => {
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x02040a);
   const camera = persp(52); camera.position.set(0, 0, 0);
@@ -639,6 +641,7 @@ sections.work = (() => {
       strip.bandU.time.value = time; grid.material.uniforms.time.value = time; dust.update(dt, time);
       // the project's colour washes over the sky, the floor and the light behind the film
       const soft = 1 - Math.exp(-dt * 3.5);
+      if (PROJECTS[idx].app && tin >= 1) dark.load();   // his photos are ready by the time the page opens
       acc.lerp(accT.set(PROJECTS[idx].accent), soft);
       sky.material.uniforms.hor.value.copy(night).lerp(acc, 0.13);
       grid.material.uniforms.color.value.copy(acc);
@@ -686,7 +689,7 @@ sections.work = (() => {
       const blink = coach ? 0.65 + 0.35 * Math.sin(time * 4) : 0;
       if (PORTRAIT) {
         const { by, my, iy, brief } = ph, u = CSSPX;
-        button('▶  WATCH THIS PROJECT', L, by, R - L, 52 * u, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
+        button('▶  ' + (p.cta || 'WATCH THIS PROJECT'), L, by, R - L, 52 * u, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
         text(meta, L, my, { size: 18, color: '#9fd4ea', alpha: t, fit: R - L });
         if (brief) wrap(brief, L, my - ph.n * ph.lh - 6 * u, R - L, ph.lh, { ...BRIEF, alpha: t });
         text(p.cat, L, ph.titleY + ph.cg, { size: 20, color: '#f2fbff', alpha: t, fit: R - L });
@@ -696,7 +699,7 @@ sections.work = (() => {
       } else {
         const my = railY - 44 * S, ty = my - 46 * S;
         const bw = 330 * S, bh = 72 * S;
-        button('▶  WATCH PROJECT', R - bw, my - bh + 8 * S, bw, bh, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
+        button('▶  ' + (p.cta || 'WATCH PROJECT'), R - bw, my - bh + 8 * S, bw, bh, () => openProject(idx), { color: c, solid: true, size: 26, id: 'View project' });
         text(p.title, L, ty + (1 - t) * 24 * S, { size: 100, kind: 'bs', color: '#f2fbff', alpha: t, fit: W * 0.62 });
         const w1 = text(p.cat, L, my, { size: 22, color: '#f2fbff', alpha: t });
         text(meta, L + w1 + 36 * S, my, { size: 22, color: DIM, alpha: t });
@@ -742,16 +745,126 @@ sections.project = (() => {
   const grid = O.makeGridFloor({ y: -1.7, size: 0.6, fade: 7, opacity: 0.3 }); scene.add(grid);
   const mmss = (s) => { s = Math.max(0, s | 0); return ((s / 60) | 0) + ':' + String(s % 60).padStart(2, '0'); };
   const N = PROJECTS.length;
+  // the photo in the darkroom lights the room behind it
+  const spill = new THREE.Mesh(new THREE.PlaneGeometry(15, 8.6), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending, uniforms: { t: { value: dark.rt.texture }, k: { value: 0 } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: `uniform sampler2D t; uniform float k; varying vec2 vUv;
+      void main(){ vec3 s=vec3(0.); for(int i=0;i<6;i++){ float r=float(i)*1.047; s+=textureLod(t,vUv+vec2(cos(r),sin(r))*.08,6.).rgb; } float f=smoothstep(.5,.0,length(vUv-.5)); gl_FragColor=vec4(s/6.*f*f*k,1.); }`,
+  }));
+  spill.position.set(0, 0.2, -1.5); spill.visible = false; scene.add(spill);
+  let openT = 0, turn = null, turned = false, dialAt = null, sentT = -99, asked = false;
+  // the newest beta on GitHub, so the button never goes stale
+  const latest = (app) => {
+    if (asked) return; asked = true;
+    fetch(app.releases).then((q) => q.json()).then((list) => {
+      for (const rel of list) {
+        const f = !rel.draft && rel.assets.find((x) => x.name.endsWith('.apk') && x.browser_download_url.startsWith(app.page + '/releases/download/')); if (!f) continue;
+        app.apk = f.browser_download_url; app.mb = Math.round(f.size / 1048576 / 10) * 10; app.version = rel.tag_name.replace(/^v/, '').replace('-', ' ').toUpperCase(); return;
+      }
+    }).catch(() => {});
+  };
+  // where the pointer is on the dial: 0 at the left end, 1 at the right
+  const angleAt = (x, y) => clamp01(Math.atan2(Math.max(0, dialAt.cy - y), -(x - dialAt.cx)) / Math.PI);
+  const onDial = () => dialAt && Math.hypot(pointer.px - dialAt.cx, pointer.py - dialAt.cy) < dialAt.R * 1.2 && pointer.py < dialAt.cy + 14 * CSSPX;
+  const onPhoto = () => dialAt && hoverIn(dialAt.x, dialAt.y, dialAt.w, dialAt.h);
+  // the name arrives in Devanagari, then glitches into Latin letters, as it does when the app opens
+  const nameNow = (p) => { if (REDUCED || openT > 1.5) return p.title; if (openT < 0.95) return 'चित्र'; return p.title.split('').map((q) => (Math.random() < (openT - 0.95) / 0.55 ? q : rg())).join(''); };
+
+  // ---- the app's own page: a photo, the dial that develops it, and the download
+  function drawApp(p, { T, B, L, R, u, narrow }) {
+    const c = p.accent, app = p.app, s = dark.s, tool = dark.tool, U = composeMat.uniforms;
+    let hasQR = !MOBILE && !narrow; const started = time - sentT < 14;
+    let x, y, w, h, cy, rad, tabY, tabH, rows = null, side = 0;
+    if (narrow) {
+      const sec = 46 * u, dl = 60 * u, g = 8 * u, cw = R - L; tabH = 44 * u;
+      const low = sec + g + dl + 14 * u, name = 44 * u, room = B - T; let brief = p.brief, n = lines(brief, cw, { size: 20 });
+      let fixed = low + name + tabH + 34 * u; const fits = () => room - fixed - (n ? n * 21 * u + 8 * u : 0);
+      if (fits() < Math.min(cw * 0.95, 340 * u)) { brief = p.brief.split('. ')[0].replace(/\.?$/, '.'); n = lines(brief, cw, { size: 20 }); }
+      // short screens: the tools stand beside the photo, so it stays tall and the dial never hides the face
+      if (fits() < cw * 0.84) { fixed -= tabH; side = Math.max(76 * u, cw * 0.24); brief = p.brief; n = lines(brief, cw, { size: 20 }); for (const b of [p.brief.split('. ')[0].replace(/\.?$/, '.'), '']) if (fits() < (cw - side) * 1.12) { brief = b; n = b ? lines(b, cw, { size: 20 }) : 0; } }
+      w = side ? cw - side - 8 * u : cw; h = Math.min(fits(), w * 1.25); x = L; y = T; cy = y + h; rad = Math.min(118 * u, w * 0.33, h * (side ? 0.4 : 0.42));
+      const air = Math.min(16 * u, (fits() - h) / 4); tabY = cy + 24 * u + air; const ny = (side ? cy + 24 * u : tabY + tabH) + 38 * u + air;
+      rows = { brief, name: ny, text: ny + air + 26 * u, dy: B - sec - g - dl, dl, sy: B - sec, sec };
+    } else {
+      tabH = Math.max(50 * S, 34 * CSSPX); tabY = B - tabH; cy = tabY - 38 * S; y = T; h = cy - y; w = h * 0.8; x = L + 190 * S; rad = Math.min(w * 0.4, h * 0.42);
+    }
+    dialAt = { cx: x + w / 2, cy, R: rad, x, y, w, h };
+    U.tVid.value = dark.ready ? dark.rt.texture : p.poster; U.vRect.value.set(x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H); U.vAmt.value = ctx.globalAlpha; box(x, y, w, h, { color: c, lw: 2 });
+
+    // the roll beside the photo: every frame of it can be picked
+    if (!narrow && tool.tex) {
+      const im = tool.tex.image, tw = im.width / tool.cols, tth = im.height / tool.rows, sw = 116 * S, sh = sw * 1.25, step = sh + 10 * S, sx = L + 22 * S, pos = s.v * (tool.n - 1);
+      ctx.save(); ctx.beginPath(); ctx.rect(L, y, 160 * S, h); ctx.clip(); ctx.fillStyle = '#0b0909'; ctx.fillRect(L, y, 160 * S, h);
+      ctx.fillStyle = '#cfc9bd'; const hole = 22 * S, off = (((pos * step) % hole) + hole) % hole;
+      for (let q = y - off; q < y + h; q += hole) { ctx.fillRect(Math.round(L + 6 * S), Math.round(q), Math.round(9 * S), Math.round(12 * S)); ctx.fillRect(Math.round(L + 145 * S), Math.round(q), Math.round(9 * S), Math.round(12 * S)); }
+      for (let i = 0; i < tool.n; i++) {
+        const ty = y + h / 2 - sh / 2 + (i - pos) * step; if (ty > y + h || ty + sh < y) continue;
+        const on = Math.abs(i - pos) < 0.5, hv = hot(sx, ty, sw, sh); ctx.save(); ctx.globalAlpha *= on || hv ? 1 : 0.5;
+        ctx.drawImage(im, (i % tool.cols) * tw, Math.floor(i / tool.cols) * tth, tw, tth, sx, ty, sw, sh); ctx.restore();
+        if (on || hv) box(sx, ty, sw, sh, { color: on ? c : '#fff', lw: 3 });
+        const a0 = Math.max(y, ty), a1 = Math.min(y + h, ty + sh); if (a1 - a0 > 20 * S) region(sx, a0, sw, a1 - a0, () => dark.to(i / (tool.n - 1)), 'frame:' + i);
+      }
+      ctx.restore();
+    }
+
+    // the dial
+    const film = tool.id === 'film', num = film ? Math.round(s.v * 11) : Math.round(s.v * 100), over = turn || onDial();
+    drawDial(ctx, dialAt.cx, cy, rad, s.v, { hot: over, n: film ? 11 : 40 });
+    const ink = '#0b0504';
+    if (film) { text(num ? tool.films[num].toUpperCase() : 'NO FILM', dialAt.cx, cy - rad * 0.36, { size: 34 * rad / (150 * S), kind: 'bs', align: 'center', color: ink, fit: rad * 1.45 }); text(num ? '36 FILMS IN THE APP' : 'TURN TO LOAD ONE', dialAt.cx, cy - rad * 0.13, { size: 11 * rad / (100 * S), align: 'center', color: ink, fit: rad * 1.6 }); }
+    else { text(String(num), dialAt.cx, cy - rad * 0.4, { size: 62 * rad / (130 * S), kind: 'bs', align: 'center', color: ink }); text(tool.name, dialAt.cx, cy - rad * 0.2, { size: 13 * rad / (105 * S), align: 'center', color: ink, fit: rad * 1.45 }); if (rad > 86) text(tool.note, dialAt.cx, cy - rad * 0.05, { size: 11 * rad / (105 * S), align: 'center', color: ink, fit: rad * 1.7 }); }
+    // under the baseline: the scale, and what to do with it
+    const ly = cy + (narrow ? 17 * u : 26 * S), live = s.touched;
+    text(film ? 'PLAIN' : '0', dialAt.cx - rad * 1.08, ly, { size: 15, align: 'center', color: DIM }); text(film ? 'B&W' : '100', dialAt.cx + rad * 1.08, ly, { size: 15, align: 'center', color: DIM });
+    text(rad < 86 ? (live ? 'LIVE' : 'TURN IT') : live ? 'DEVELOPING LIVE' : MOBILE ? '⟵ TURN THE DIAL ⟶' : '⟵ DRAG THE DIAL ⟶', dialAt.cx, ly, { size: 17, align: 'center', color: live ? c : AMBER, alpha: live ? 0.9 : 0.65 + 0.35 * Math.sin(time * 4), fit: rad * 1.75 });
+    // tools
+    const tg = 8 * (narrow ? u : S), tw = (w - 2 * tg) / 3;
+    const vh = (h - 2 * tg) / 3;
+    dark.TOOLS.forEach((o, i) => button(o.tab, side ? x + w + 8 * u : x + i * (tw + tg), side ? y + i * (vh + tg) : tabY, side || tw, side ? vh : tabH, () => { dark.pick(i); SFX.key(); }, { color: i === s.tool ? c : DIM, solid: i === s.tool, size: 21, id: 'tool:' + o.id }));
+
+    // words and buttons
+    const get = () => { sentT = time; SFX.thunk(); location.href = app.apk; }, reel = () => openOriginal(p, vids[p.id].v), git = () => window.open(app.page, '_blank', 'noopener');
+    const dlab = started ? 'DOWNLOAD STARTED' : '▼  DOWNLOAD FOR ANDROID', dsub = started ? 'IF YOUR BROWSER WARNS YOU, TAP DOWNLOAD ANYWAY' : app.version + '  ·  ' + app.mb + ' MB  ·  ANDROID 10 OR NEWER';
+    if (narrow) {
+      const cw = R - L, nw = text(nameNow(p), L, rows.name, { size: 64, kind: 'bs', color: '#f2fbff' });
+      text(p.cat, R, rows.name - 2 * u, { size: 19, align: 'right', color: '#ffc2a3', fit: cw - nw - 16 * u });
+      if (rows.brief) wrap(rows.brief, L, rows.text, cw, 21 * u, { size: 20, color: '#d5f3ff' });
+      button(dlab, L, rows.dy, cw, rows.dl, get, { color: c, solid: true, size: 25, id: 'download', sub: dsub });
+      const bw = (cw - 8 * u) / 2; button('▶  WATCH THE FILM', L, rows.sy, bw, rows.sec, reel, { color: AMBER, size: 20, id: 'view-original' }); button('INSTALL HELP  ↗', L + bw + 8 * u, rows.sy, bw, rows.sec, git, { size: 20, id: 'app-page' });
+      return;
+    }
+    const tx = x + w + W * 0.055, all = R - tx, q = app.qr.length, m = Math.max(2, Math.round(6.2 * S)), qs = (q + 6) * m, bh = Math.max(84 * S, 44 * CSSPX), sh = Math.max(56 * S, 38 * CSSPX);
+    hasQR &&= all > qs + 380 * S;
+    let ty = T + 78 * S;
+    text(nameNow(p), tx, ty, { size: 118, kind: 'bs', color: '#f2fbff' }); ty += 44 * S;
+    text(p.cat, tx, ty, { size: 22, color: c, fit: all }); ty += 50 * S;
+    ty = wrap(p.brief, tx, ty, all, 34 * S, { size: 22, color: '#d5f3ff' }) + 16 * S;
+    const by = B - (hasQR ? Math.max(qs, bh + 14 * S + sh) : bh + 14 * S + sh), bw = hasQR ? all - qs - 34 * S : Math.min(all, Math.max(640 * S, 350 * CSSPX));
+    // four things it does, as many as there is room for
+    const facts = ['36 film looks, with real grain and halation', 'Copies the look of any photo you like', 'Names what is wrong, fixes it in one tap', 'Grades video too'], fl = 36 * S, nf = Math.min(facts.length, Math.floor((by - 20 * S - ty) / fl));
+    facts.slice(0, Math.max(0, nf)).forEach((f) => { ctx.fillStyle = c; ctx.fillRect(Math.round(tx), Math.round(ty - 12 * S), Math.round(9 * S), Math.round(9 * S)); text(f, tx + 24 * S, ty, { size: 20, color: '#d5f3ff', fit: all - 24 * S }); ty += fl; });
+    button(dlab, tx, by, bw, bh, get, { color: c, solid: true, size: 26, id: 'download', sub: dsub });
+    const hw = (bw - 14 * S) / 2, sy = by + bh + 14 * S; button('▶  WATCH THE FILM', tx, sy, hw, sh, reel, { color: AMBER, size: 20, id: 'view-original' }); button('INSTALL HELP  ↗', tx + hw + 14 * S, sy, hw, sh, git, { size: 20, id: 'app-page' });
+    if (hasQR) {
+      const qx = Math.round(R - qs), qy = Math.round(by); ctx.fillStyle = '#f4efe6'; ctx.fillRect(qx, qy, qs, qs); ctx.fillStyle = '#120603';
+      app.qr.forEach((row, j) => { for (let i = 0; i < q; i++) if (row[i] === '1') ctx.fillRect(qx + (i + 3) * m, qy + (j + 3) * m, m, m); });
+      text('ON A LAPTOP? SCAN IT WITH YOUR PHONE', tx, sy + sh + 34 * S, { size: 17, color: DIM, fit: bw });
+    }
+  }
   return {
-    scene, camera, i: 0,
+    scene, camera, i: 0, get dialAt() { return dialAt; },
     set(i, quiet) {
       this.i = (i + N) % N; sections.work.setIdx(this.i); TINT.project = hexRGB(PROJECTS[this.i].accent);
+      const app = PROJECTS[this.i].app; dialAt = turn = null; if (app) { openT = quiet ? -0.5 : 0; sentT = -99; dark.load(); dark.reset(); latest(app); }
       if (!quiet) { flashV = 0.35; lastVel = 1; SFX.thunk(); }
     },
-    update() {
+    update(dt) {
+      const app = PROJECTS[this.i].app; openT += dt; spill.visible = !!app;
+      if (app) { if (dialAt) { dark.update(dt, time, dialAt.w / dialAt.h); spill.position.x = (dialAt.cx / W - 0.5) * 11.5 * W / H * 0.55; } spill.material.uniforms.k.value = !dark.ready ? 0 : W / H < 1.2 ? 0.3 : 0.85; wantPointer = wantPointer || !!turn || (!MOBILE && (onDial() || onPhoto())); }
       grid.material.uniforms.time.value = time; grid.material.uniforms.color.value.set(PROJECTS[this.i].accent);
-      PROJECTS.forEach((p, i) => { if (i !== this.i && !vids[p.id].v.paused) vids[p.id].v.pause(); });
-      if (!origOpen) playAll([vids[PROJECTS[this.i].id].v]);
+      PROJECTS.forEach((p, i) => { if ((app || i !== this.i) && !vids[p.id].v.paused) vids[p.id].v.pause(); });
+      if (!origOpen && !app) playAll([vids[PROJECTS[this.i].id].v]);
     },
     drawUI(a) {
       const p = PROJECTS[this.i], v = vids[p.id].v, c = p.accent, narrow = W / H < 1.35, tall = !!p.portrait;
@@ -759,7 +872,7 @@ sections.project = (() => {
       ctx.save(); ctx.globalAlpha = a;
       // top row: the way back, and where you are
       const th = PORTRAIT ? 44 * u : 54 * S, ty0 = PORTRAIT ? 22 * u : 40 * S;
-      button('◂  ALL WORK', L, ty0, PORTRAIT ? 124 * u : 200 * S, th, () => go('work', { dur: 0.8 }), { size: 20, id: 'close' });
+      button('◂  ALL WORK', L, ty0, PORTRAIT ? 124 * u : Math.max(200 * S, 118), th, () => go('work', { dur: 0.8 }), { size: 20, id: 'close' });
       text(String(this.i + 1).padStart(2, '0') + ' / ' + String(N).padStart(2, '0'), R, ty0 + th * 0.64, { size: 20, align: 'right', color: c });
       // bottom row: previous and next project, each with its own frame
       const nh = PORTRAIT ? (62 + Math.max(0, Math.min(26, (H / CSSPX - 720) * 0.13))) * u : 112 * S, nb = H - (PORTRAIT ? 22 * u : 40 * S), ny = nb - nh, gap = PORTRAIT ? 8 * u : 20 * S, nw = (R - L - gap) / 2;
@@ -778,6 +891,7 @@ sections.project = (() => {
 
       // player
       const T = ty0 + th + (PORTRAIT ? 18 * u : 34 * S), B = ny - (PORTRAIT ? 14 * u : 34 * S), scrub = PORTRAIT ? 30 * u : 46 * S;
+      if (p.app) { drawApp(p, { T, B, L, R, u, narrow: W / H < 1.2 }); ctx.restore(); return; }
       const spec = [['CLIENT', p.client], ['ROLE', p.role], ['CRAFT', p.tools], ['YEAR', p.year]].filter((r) => r[1]);
       let mw, mh, mx = L, pl = null;
       if (narrow) {
@@ -840,7 +954,7 @@ sections.project = (() => {
         y = wrap(p.cat, tx, y, tw, 32 * S, { size: 21, color: c }) + 18 * S;
         y = wrap(p.brief, tx, y, tw, lh, { size: 22, color: '#d5f3ff' }) + 20 * S;
         y = specs(tx, y, tw, 38 * S);
-        orig2(tx, Math.min(y + 2 * S, B - 60 * S), Math.min(tw, 330 * S), 60 * S);
+        orig2(tx, Math.min(y + 2 * S, B - 60 * S), Math.min(tw, Math.max(330 * S, 168)), 60 * S);
       } else if (tall) {
         // vertical video: title, client, year and the button use the space beside it
         const tx = mx + mw + 16 * u, tw = R - tx; let y = my + 28 * u, ts = 70;
@@ -867,9 +981,18 @@ sections.project = (() => {
       }
       ctx.restore();
     },
-    onWheel() { return true; },
-    onSwipe(d) { this.set(this.i + d); },
+    onWheel(d) { if (PROJECTS[this.i].app) dark.nudge(d); return true; },
+    onSwipe(d) { if (!turned) this.set(this.i + d); },
+    onDown() { turned = false; turn = null; if (!PROJECTS[this.i].app || !dark.ready) return; const d = onDial(); if (d || onPhoto()) turn = { dial: d, x: pointer.px, v: dark.s.v, a: d ? angleAt(pointer.px, pointer.py) : 0, live: false }; },
+    onMove() {
+      if (!turn) return; const by = (pointer.px - turn.x) / dialAt.w;
+      if (!turn.live && Math.abs(pointer.px - turn.x) < 5 * CSSPX && !(turn.dial && Math.abs(angleAt(pointer.px, pointer.py) - turn.a) > 0.03)) return;
+      turn.live = turned = true; dark.turn(turn.v + (turn.dial ? angleAt(pointer.px, pointer.py) - turn.a : by * 1.15));
+    },
+    onUp() { if (!turn) return; const t = turn; turn = null; if (t.live) dark.release(); },
+    onClick() { if (PROJECTS[this.i].app && dark.ready && !turned && onDial()) dark.to(angleAt(pointer.px, pointer.py)); },
     onKey(e) {
+      if (PROJECTS[this.i].app && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { dark.nudge(e.key === 'ArrowUp' ? 1 : -1); return true; }
       if (e.key === 'Escape' || e.key === 'Backspace') { go('work', { dur: 0.8 }); return true; }
       if (e.key === 'ArrowRight') { this.set(this.i + 1); return true; }
       if (e.key === 'ArrowLeft') { this.set(this.i - 1); return true; }
@@ -901,7 +1024,7 @@ function shade(y0, y1, a = 0.8) { const g = ctx.createLinearGradient(0, y0, 0, y
 function barTop() { return PORTRAIT ? H - 78 * CSSPX : H - 100 * S; }
 
 // ---------------- ABOUT: whoami portrait on a monitor you can turn
-const SERVICES = [['PRODUCT FILMS', 'ZOLL, Philips', 1], ['EXPLAINERS', 'SCBA, Did You Know?', 6], ['3D + DATA', 'Pan-India, Wrapped', 0], ['DOCUMENTARY', 'Titles, maps, type', 3]];
+const SERVICES = [['PRODUCT FILMS', 'ZOLL, Philips', 'zoll'], ['EXPLAINERS', 'SCBA, Did You Know?', 'scba'], ['3D + DATA', 'Pan-India, Wrapped', 'pan'], ['DOCUMENTARY', 'Titles, maps, type', 'doc']].map(([n, eg, id]) => [n, eg, PROJECTS.findIndex((p) => p.id === id)]);
 sections.about = (() => {
   const scene = new THREE.Scene(); scene.environment = envTex; scene.environmentIntensity = 0.3; scene.background = new THREE.Color(0x010304);
   const camera = persp(38); camera.position.set(0, 0.2, 5.4);
@@ -1396,7 +1519,7 @@ const clock = new THREE.Clock();
 let lastVel = 0;
 // dev hooks: ?skip jumps past the boot; window.__dbg lets a test step time without real frames
 const dbg = { ms: 0, fixedDt: 0 };
-window.__dbg = Object.assign(dbg, { audioLevel, audioStats, renderer, quality: () => QUALITY, raw: () => regions, ui: () => [W, H], go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
+window.__dbg = Object.assign(dbg, { dark, dialAt: () => sections.project.dialAt, audioLevel, audioStats, renderer, quality: () => QUALITY, raw: () => regions, ui: () => [W, H], go: (s, o) => go(s, o), sections, openProject, frame: () => frame(true), state: () => ({ dg: degaussV, cur, trans: !!trans, k: trans ? trans.t : -1, swap: !!swap, menuOpen }),
   // test helper: every clickable area this frame, with the on-screen (CSS px) point at its centre
   regions: () => regions.map((r) => {
     const tu = (r.x + r.w / 2) / W, tv = 1 - (r.y + r.h / 2) / H; let u = tu, v = tv;
