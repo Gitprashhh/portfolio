@@ -189,11 +189,11 @@ void main(){ vUv=uv; vec3 p=position; float a=atan(p.x,p.z);
   p.y+=sin(a*2.4+time*.6)*wave+curl*cos(a*3.)*1.2;
   gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.); }`;
 const panelFS = /* glsl */`
-uniform sampler2D map; uniform float texAspect, aspect, bright, hover, opacity, radius; varying vec2 vUv;
+uniform sampler2D map; uniform float texAspect, aspect, bright, hover, opacity, radius, tame; varying vec2 vUv;
 float rbox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
 void main(){
   vec2 t=vUv-.5; if(texAspect>aspect) t.x*=aspect/texAspect; else t.y*=texAspect/aspect; t+=.5;
-  vec3 c=texture2D(map,t).rgb*bright;
+  vec3 c=texture2D(map,t).rgb; c*=mix(1.,.2+.22*dot(c,vec3(.33)),tame)*bright;   // tame: films that already glow would burn out under the tube's own glow
   float d=rbox((vUv-.5)*vec2(aspect,1.), vec2(aspect,1.)*.5, radius);
   if(d>0.) discard;
   c*=.9+.1*sin(vUv.y*400.);
@@ -245,7 +245,7 @@ export function makeStrip(items, { R = 5, h = 1.6, gap = 0.3, opacity = 1, wave 
   sizes.forEach((sz, i) => { thetas.push(i === 0 ? 0 : thetas[i - 1] + (sizes[i - 1].w / 2 + gap + sz.w / 2) / R); });
   const panels = items.map((it, i) => {
     const { w, h: ph } = sizes[i];
-    const uniforms = { map: { value: it.tex }, texAspect: { value: it.aspect }, aspect: { value: w / ph }, bright: { value: 1 }, hover: { value: 0 }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, vel: velU, curl: curlU, radius: { value: it.aspect < 1 ? 0.075 : 0.045 } };
+    const uniforms = { map: { value: it.tex }, texAspect: { value: it.aspect }, aspect: { value: w / ph }, bright: { value: 1 }, tame: { value: it.tame || 0 }, hover: { value: 0 }, opacity: { value: opacity }, time: { value: 0 }, wave: { value: wave }, vel: velU, curl: curlU, radius: { value: it.aspect < 1 ? 0.075 : 0.045 } };
     const m = new THREE.Mesh(bentPlane(w, ph, R + 0.02, thetas[i], it.aspect < 1 ? 16 : 36), new THREE.ShaderMaterial({ uniforms, vertexShader: panelVS, fragmentShader: panelFS, side: THREE.DoubleSide, transparent: opacity < 1, depthWrite: opacity >= 1, toneMapped: false }));
     m.userData = { index: i, uniforms, w, h: ph, theta: thetas[i] };
     g.add(m);

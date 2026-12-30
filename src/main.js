@@ -43,10 +43,10 @@ const VS = 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,
 const composeMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
   uniforms: { tScene: { value: null }, tUI: { value: uiTex }, tPrev: { value: null }, decay: { value: 0.5 }, flash: { value: 0 },
-    tVid: { value: null }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
+    tVid: { value: null }, vRect: { value: new THREE.Vector4() }, vAmt: { value: 0 }, vTame: { value: 0 }, lRect: { value: new THREE.Vector4() }, lC: { value: new THREE.Vector2(.5, .5) }, lZ: { value: 3 }, lAmt: { value: 0 } },
   vertexShader: VS,
   fragmentShader: /* glsl */`
-    uniform sampler2D tScene, tUI, tPrev, tVid; uniform float decay, flash, vAmt, lZ, lAmt; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
+    uniform sampler2D tScene, tUI, tPrev, tVid; uniform float decay, flash, vAmt, vTame, lZ, lAmt; uniform vec4 vRect, lRect; uniform vec2 lC; varying vec2 vUv;
     vec3 vid(vec2 q){ return pow(texture2D(tVid,q).rgb,vec3(1./2.2)); }
     vec3 aces(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
     void main(){
@@ -55,7 +55,7 @@ const composeMat = new THREE.ShaderMaterial({
       // project player, drawn here at full resolution, UNDER the 2D layer
       vec2 vs=vRect.zw-vRect.xy, q=(vUv-vRect.xy)/vs;
       if(vAmt>0.&&q.x>0.&&q.x<1.&&q.y>0.&&q.y<1.){
-        s=mix(s,vid(q),vAmt);
+        vec3 f=vid(q); s=mix(s,mix(f,f*(.62+.26*f),vTame),vAmt);
       }
       vec2 ls=lRect.zw-lRect.xy, q2=(vUv-lRect.xy)/ls;
       if(lAmt>0.&&q2.x>0.&&q2.x<1.&&q2.y>0.&&q2.y<1.){
@@ -590,7 +590,7 @@ sections.work = (() => {
         c=c*.45+acc*(.10+l*.35); float f=smoothstep(.5,.0,length(vUv-.5)); gl_FragColor=vec4(c*f*f*.34,1.); }`,
   }));
   spill.position.set(0, 0.4, -9); scene.add(spill);
-  const strip = O.makeStrip(PROJECTS.map((p) => ({ tex: p.poster, aspect: p.aspect })), { R: 6, h: 1.5 });
+  const strip = O.makeStrip(PROJECTS.map((p) => ({ tex: p.poster, aspect: p.aspect, tame: p.tame })), { R: 6, h: 1.5 });
   scene.environment = envTex; scene.environmentIntensity = 0.55;
   const reelLight = new THREE.DirectionalLight(0xffffff, 1.6); reelLight.position.set(-2, 4, 5); scene.add(reelLight);
   const reels = strip.ends.map((th, i) => { const r = M.makeReel(1.12), a = th + (i ? 0.13 : -0.13); r.group.position.set(Math.sin(a) * 5.75, -0.12, Math.cos(a) * 5.75); r.group.rotation.y = a; strip.group.add(r.group); return r; });
@@ -790,7 +790,7 @@ sections.project = (() => {
       tabH = Math.max(50 * S, 34 * CSSPX); tabY = B - tabH; cy = tabY - 38 * S; y = T; h = cy - y; w = h * 0.8; x = L + 190 * S; rad = Math.min(w * 0.4, h * 0.42);
     }
     dialAt = { cx: x + w / 2, cy, R: rad, x, y, w, h };
-    U.tVid.value = dark.ready ? dark.rt.texture : p.poster; U.vRect.value.set(x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H); U.vAmt.value = ctx.globalAlpha; box(x, y, w, h, { color: c, lw: 2 });
+    U.tVid.value = dark.ready ? dark.rt.texture : p.poster; U.vRect.value.set(x / W, 1 - (y + h) / H, (x + w) / W, 1 - y / H); U.vTame.value = 0; U.vAmt.value = ctx.globalAlpha; box(x, y, w, h, { color: c, lw: 2 });
 
     // the roll beside the photo: every frame of it can be picked
     if (!narrow && tool.tex) {
@@ -913,7 +913,7 @@ sections.project = (() => {
       else { mw = Math.min(W * 0.58, (B - T - scrub) * 16 / 9); mh = mw * 9 / 16; }
       const my = narrow || tall ? T : T + (B - T - scrub - mh) / 2;
       const U = composeMat.uniforms, live = v.readyState >= 2 && vids[p.id].frame;
-      U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mh) / H, (mx + mw) / W, 1 - my / H); U.vAmt.value = a;   // poster until the clip streams in
+      U.tVid.value = live ? vids[p.id].tex : p.poster; U.vRect.value.set(mx / W, 1 - (my + mh) / H, (mx + mw) / W, 1 - my / H); U.vTame.value = p.tame || 0; U.vAmt.value = a;   // poster until the clip streams in
       box(mx - 4 * S, my - 4 * S, mw + 8 * S, mh + 8 * S, { color: c, lw: 2 });
       // ENHANCE: hover the footage to scan it with a magnifier, like an old photo analyser
       if (pointer.seen && !MOBILE && hoverIn(mx, my, mw, mh)) {

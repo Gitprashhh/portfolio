@@ -12,6 +12,11 @@ export const PROJECTS = [
     },
   },
   {
+    id: 'dot', short: 'Dot', accent: '#9a8cff', title: 'Dot', tame: 1, cat: 'Portfolio trailer · Seamless loop', client: 'Personal project', year: '2026', portrait: true,
+    brief: 'One dot opens into glass, a cursor, this website and a late-night TV, then folds back into the same dot. Every word melts into the next, and the film loops without a cut.',
+    role: 'Concept, motion, shaders, sound', tools: 'GLSL shaders · original score',
+  },
+  {
     id: 'pan', short: 'Pan-India', accent: '#5cc4ff', title: 'Pan-India Deliveries', cat: 'Photoreal 3D Earth · Data viz', client: 'Think Health', year: '2026',
     brief: 'A year of deliveries flown across a photoreal 3D Earth. The camera dives state by state, landmarks rise out of the map and counters tally shipments and products straight from the sales sheet.',
     role: 'Concept, 3D, motion, data pipeline', tools: 'WebGL · data visualisation',
